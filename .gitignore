@@ -1,0 +1,27 @@
+# VCS compile outputs
+sim/csrc/
+sim/simv
+sim/simv.daidir/
+sim/simv.vdb/
+sim/*.vcd
+sim/*.log
+sim/ucli.key
+sim/vc_hdrs.h
+sim/tr_db.log
+
+# Questa outputs
+sim/work/
+sim/transcript
+sim/*.wlf
+
+# Xcelium outputs
+sim/xcelium.d/
+sim/xrun.log
+
+# General
+*.o
+*.so
+*.a
+*.pyc
+__pycache__/
+.DS_Store

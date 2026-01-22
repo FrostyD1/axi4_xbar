@@ -100,22 +100,24 @@ interface axi_if #(
     // Slave Driver Clocking Block
     // input #1step: sample at Preponed region (see stable values)
     // output #0: drive at clock edge (sync with RTL)
+    // NOTE: Signals driven with direct assignment (for timing) are removed from output list:
+    //       awready, wready, arready, rvalid, rid, rdata, rresp, rlast
+    //       These are driven directly via vif.signal = value to avoid NBA timing issues
     clocking slv_drv_cb @(posedge clk);
         default input #1step output #0;
         // AW
         input  awvalid, awid, awaddr, awlen, awsize, awburst, awlock, awcache, awprot, awqos, awregion;
-        output awready;
+        // awready driven directly
         // W
         input  wvalid, wdata, wstrb, wlast;
-        output wready;
+        // wready driven directly
         // B
         output bvalid, bid, bresp;
         input  bready;
         // AR
         input  arvalid, arid, araddr, arlen, arsize, arburst, arlock, arcache, arprot, arqos, arregion;
-        output arready;
-        // R
-        output rvalid, rid, rdata, rresp, rlast;
+        // arready driven directly
+        // R - all outputs driven directly
         input  rready;
     endclocking
 

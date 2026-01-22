@@ -114,14 +114,19 @@ class axi_monitor #(
     task monitor_w_channel();
         // W通道没有ID, 需要关联到最早的pending写事务
         // 简化: 假设同一时刻只有一个活跃写burst
+        //
+        // Use posedge + #0.1 sampling to match slave driver timing.
+        // This ensures monitor captures the same W data that slave stores to memory.
 
         int beat_cnt = 0;
         bit [ID_WIDTH-1:0] current_id;
         bit found_wr = 0;
 
         forever begin
+            // Sample at posedge + small delay (same as slave driver)
             @(posedge vif.clk);
-            if (vif.mon_cb.wvalid && vif.mon_cb.wready) begin
+            #0.1;
+            if (vif.wvalid && vif.wready) begin
                 // 找到当前活跃的写事务
                 if (!found_wr) begin
                     foreach (pending_wr[id]) begin
@@ -133,13 +138,13 @@ class axi_monitor #(
                 end
 
                 if (found_wr && pending_wr.exists(current_id)) begin
-                    pending_wr[current_id].wdata[beat_cnt] = vif.mon_cb.wdata;
-                    pending_wr[current_id].wstrb[beat_cnt] = vif.mon_cb.wstrb;
+                    pending_wr[current_id].wdata[beat_cnt] = vif.wdata;
+                    pending_wr[current_id].wstrb[beat_cnt] = vif.wstrb;
 
                     `uvm_info(mon_name, $sformatf("W beat %0d: DATA=0x%016h, LAST=%0b",
-                              beat_cnt, vif.mon_cb.wdata, vif.mon_cb.wlast), UVM_HIGH)
+                              beat_cnt, vif.wdata, vif.wlast), UVM_HIGH)
 
-                    if (vif.mon_cb.wlast) begin
+                    if (vif.wlast) begin
                         found_wr = 0;
                         beat_cnt = 0;
                     end else begin

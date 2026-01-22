@@ -61,7 +61,9 @@ class axi_master_driver #(
         vif.mst_drv_cb.wvalid  <= 1'b0;
         vif.mst_drv_cb.bready  <= 1'b0;
         vif.mst_drv_cb.arvalid <= 1'b0;
-        vif.mst_drv_cb.rready  <= 1'b0;
+        // Keep rready=1 always - valid AXI4 approach to avoid deadlocks
+        // when writes and reads are interleaved
+        vif.mst_drv_cb.rready  <= 1'b1;
     endtask
 
     // ========================================================================
@@ -223,7 +225,7 @@ class axi_master_driver #(
         int beat_cnt = 0;
         int timeout_cnt = 0;
 
-        vif.mst_drv_cb.rready <= 1'b1;
+        // rready is already 1 from reset_signals (kept high always)
 
         while (beat_cnt <= req.len) begin
             @(posedge vif.clk);
@@ -252,8 +254,8 @@ class axi_master_driver #(
             end
         end
 
-        @(posedge vif.clk);
-        vif.mst_drv_cb.rready <= 1'b0;
+        // Keep rready=1 (don't deassert) to allow accepting R responses
+        // even during subsequent write transactions
     endtask
 
 endclass

@@ -28,32 +28,32 @@ module resp_merge #(
     // Round-Robin 状态
     logic [NUM_SOURCES-1:0] last_grant_q;
 
-    // Round-Robin 仲裁逻辑
+    // 简单的2源轮询仲裁 (适用于 NUM_SOURCES=2)
+    // 不使用 round-robin 状态机，使用固定优先级 + 轮换
+    // 简化实现: 直接根据 src_valid 选择，优先级 0 > 1
+    // 如果上次授权了 source 0，则这次优先 source 1
     always_comb begin
         grant = '0;
         grant_valid = 1'b0;
-        
-        // 优先检查从last_grant之后的请求
-        for (int i = 0; i < NUM_SOURCES; i++) begin
-            int idx;
-            idx = (i + 1) % NUM_SOURCES;  // 从last_grant下一位开始
-            for (int j = 0; j < NUM_SOURCES; j++) begin
-                if (last_grant_q[j]) idx = (j + i + 1) % NUM_SOURCES;
-            end
-            if (src_valid[idx] && !grant_valid) begin
-                grant[idx]  = 1'b1;
+
+        // 简单固定优先级: 如果 last_grant_q[0]=1, 优先检查 source 1; 否则优先检查 source 0
+        if (last_grant_q[0]) begin
+            // 上次授权了 source 0, 这次优先 source 1
+            if (src_valid[1]) begin
+                grant[1] = 1'b1;
+                grant_valid = 1'b1;
+            end else if (src_valid[0]) begin
+                grant[0] = 1'b1;
                 grant_valid = 1'b1;
             end
-        end
-        
-        // 简化: 固定优先级作为备选
-        if (!grant_valid) begin
-            for (int i = 0; i < NUM_SOURCES; i++) begin
-                if (src_valid[i]) begin
-                    grant[i]    = 1'b1;
-                    grant_valid = 1'b1;
-                    break;
-                end
+        end else begin
+            // 上次授权了 source 1 (或复位后默认), 这次优先 source 0
+            if (src_valid[0]) begin
+                grant[0] = 1'b1;
+                grant_valid = 1'b1;
+            end else if (src_valid[1]) begin
+                grant[1] = 1'b1;
+                grant_valid = 1'b1;
             end
         end
     end

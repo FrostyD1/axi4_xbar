@@ -319,4 +319,117 @@ module tb_top;
         end
     end
 
+    // Debug: Monitor R channel when slaves have rvalid
+    int r_debug_cnt = 0;
+    always @(posedge clk) begin
+        if (rst_n) begin
+            // Print first 5 cycles in time range where s1_rvalid is high
+            if (s1_if.rvalid && $time > 10200000 && $time < 10500000 && r_debug_cnt < 5) begin
+                $display("[%0t] R_STATE: s1_rvalid=%b s1_rready=%b s1_rid=%h | s1_r_to_m0=%b | m0_src_valid=%b m0_src_rdy=%b | m0_rvalid=%b m0_rready=%b",
+                         $time, s1_if.rvalid, s1_if.rready, s1_if.rid,
+                         u_dut.s1_r_to_m0,
+                         u_dut.m0_r_src_valid, u_dut.m0_r_src_ready,
+                         m0_if.rvalid, m0_if.rready);
+                r_debug_cnt++;
+            end
+        end
+    end
+
+    // Debug: Track M0 AR requests - handshakes and decode errors
+    int m0_ar_sent = 0;
+    int m0_ar_to_s0 = 0;
+    int m0_ar_to_s1 = 0;
+    int m0_ar_decerr = 0;
+    always @(posedge clk) begin
+        if (rst_n && m0_if.arvalid && m0_if.arready) begin
+            m0_ar_sent++;
+            if (u_dut.m0_ar_decode_err) begin
+                m0_ar_decerr++;
+                $display("[%0t] AR_DEBUG: M0 AR DECODE_ERROR! addr=0x%08h id=%h (total sent=%0d, decerr=%0d)",
+                         $time, m0_if.araddr, m0_if.arid, m0_ar_sent, m0_ar_decerr);
+            end else if (u_dut.m0_ar_sel_s0) begin
+                m0_ar_to_s0++;
+                $display("[%0t] AR_DEBUG: M0 AR -> S0, addr=0x%08h id=%h (sent=%0d, s0=%0d, s1=%0d)",
+                         $time, m0_if.araddr, m0_if.arid, m0_ar_sent, m0_ar_to_s0, m0_ar_to_s1);
+            end else if (u_dut.m0_ar_sel_s1) begin
+                m0_ar_to_s1++;
+                $display("[%0t] AR_DEBUG: M0 AR -> S1, addr=0x%08h id=%h grant=%b s1_arvalid=%b s1_arid=%h s1_araddr=%h (sent=%0d)",
+                         $time, m0_if.araddr, m0_if.arid,
+                         u_dut.s1_ar_grant, s1_if.arvalid, s1_if.arid, s1_if.araddr, m0_ar_sent);
+            end
+        end
+    end
+
+    // Debug: Track M1 AR requests - handshakes and decode errors
+    int m1_ar_sent = 0;
+    int m1_ar_to_s0 = 0;
+    int m1_ar_to_s1 = 0;
+    int m1_ar_decerr = 0;
+    always @(posedge clk) begin
+        if (rst_n && m1_if.arvalid && m1_if.arready) begin
+            m1_ar_sent++;
+            if (u_dut.m1_ar_decode_err) begin
+                m1_ar_decerr++;
+                $display("[%0t] AR_DEBUG: M1 AR DECODE_ERROR! addr=0x%08h id=%h (total sent=%0d, decerr=%0d)",
+                         $time, m1_if.araddr, m1_if.arid, m1_ar_sent, m1_ar_decerr);
+            end else if (u_dut.m1_ar_sel_s0) begin
+                m1_ar_to_s0++;
+                $display("[%0t] AR_DEBUG: M1 AR -> S0, addr=0x%08h id=%h (sent=%0d, s0=%0d, s1=%0d)",
+                         $time, m1_if.araddr, m1_if.arid, m1_ar_sent, m1_ar_to_s0, m1_ar_to_s1);
+            end else if (u_dut.m1_ar_sel_s1) begin
+                m1_ar_to_s1++;
+                $display("[%0t] AR_DEBUG: M1 AR -> S1, addr=0x%08h id=%h grant=%b s1_arvalid=%b s1_arid=%h s1_araddr=%h (sent=%0d)",
+                         $time, m1_if.araddr, m1_if.arid,
+                         u_dut.s1_ar_grant, s1_if.arvalid, s1_if.arid, s1_if.araddr, m1_ar_sent);
+            end
+        end
+    end
+
+    // Debug: Track when both M0 and M1 request S1 AR simultaneously
+    always @(posedge clk) begin
+        if (rst_n && u_dut.s1_ar_req[0] && u_dut.s1_ar_req[1]) begin
+            $display("[%0t] AR_CONFLICT: Both M0 and M1 request S1! grant=%b m0_araddr=%h m1_araddr=%h s1_araddr=%h",
+                     $time, u_dut.s1_ar_grant, m0_if.araddr, m1_if.araddr, s1_if.araddr);
+        end
+    end
+
+    // Debug: Track S0/S1 AR arrivals from M1
+    int s0_ar_from_m1 = 0;
+    int s1_ar_from_m1 = 0;
+    always @(posedge clk) begin
+        if (rst_n) begin
+            if (s0_if.arvalid && s0_if.arready && s0_if.arid[S_ID_WIDTH-1]) begin
+                s0_ar_from_m1++;
+            end
+            if (s1_if.arvalid && s1_if.arready && s1_if.arid[S_ID_WIDTH-1]) begin
+                s1_ar_from_m1++;
+            end
+        end
+    end
+
+    // Debug: Track slave R responses
+    int s0_r_sent = 0;
+    int s1_r_sent = 0;
+    always @(posedge clk) begin
+        if (rst_n) begin
+            if (s0_if.rvalid && s0_if.rready && s0_if.rlast) begin
+                s0_r_sent++;
+            end
+            if (s1_if.rvalid && s1_if.rready && s1_if.rlast) begin
+                s1_r_sent++;
+            end
+        end
+    end
+
+    // Print summary at end of simulation
+    final begin
+        $display("=== AR DEBUG SUMMARY ===");
+        $display("M0: AR sent=%0d, to_S0=%0d, to_S1=%0d, decerr=%0d",
+                 m0_ar_sent, m0_ar_to_s0, m0_ar_to_s1, m0_ar_decerr);
+        $display("M1: AR sent=%0d, to_S0=%0d, to_S1=%0d, decerr=%0d",
+                 m1_ar_sent, m1_ar_to_s0, m1_ar_to_s1, m1_ar_decerr);
+        $display("Slaves: S0 from M1=%0d, S1 from M1=%0d", s0_ar_from_m1, s1_ar_from_m1);
+        $display("R responses: S0=%0d, S1=%0d", s0_r_sent, s1_r_sent);
+    end
+
 endmodule

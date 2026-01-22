@@ -82,11 +82,12 @@ class axi_slave_driver #(
     // ========================================================================
     task reset_signals();
         @(posedge vif.clk);
-        vif.slv_drv_cb.awready <= 1'b0;
-        vif.slv_drv_cb.wready  <= 1'b0;
-        vif.slv_drv_cb.bvalid  <= 1'b0;
-        vif.slv_drv_cb.arready <= 1'b0;
-        vif.slv_drv_cb.rvalid  <= 1'b0;
+        // Use direct assignment for signals not in clocking block
+        vif.awready = 1'b0;
+        vif.wready  = 1'b0;
+        vif.slv_drv_cb.bvalid  <= 1'b0;  // B channel still uses clocking block
+        vif.arready = 1'b0;
+        vif.rvalid  = 1'b0;
     endtask
 
     // ========================================================================
@@ -101,10 +102,14 @@ class axi_slave_driver #(
                 repeat ($urandom_range(aw_delay_min, aw_delay_max)) @(posedge vif.clk);
             end
 
-            vif.slv_drv_cb.awready <= 1'b1;
+            // Use direct assignment for immediate RTL visibility (same fix as wready)
+            vif.awready = 1'b1;
 
             @(posedge vif.clk);
-            while (!vif.slv_drv_cb.awvalid) @(posedge vif.clk);
+            while (!vif.slv_drv_cb.awvalid) begin
+                vif.awready = 1'b1;  // Keep awready asserted
+                @(posedge vif.clk);
+            end
 
             // 捕获AW信息
             txn.id         = vif.slv_drv_cb.awid;
@@ -120,81 +125,112 @@ class axi_slave_driver #(
             `uvm_info("SLV_DRV", $sformatf("AW received: ID=0x%0h, ADDR=0x%08h, LEN=%0d",
                       txn.id, txn.addr, txn.len), UVM_MEDIUM)
 
-            vif.slv_drv_cb.awready <= 1'b0;
+            vif.awready = 1'b0;  // Direct assignment for consistency
         end
     endtask
 
     // ========================================================================
     // Handle W Channel
     // ========================================================================
+    // 重新设计的W channel处理器，使用简单的状态机确保RTL能看到完整的handshake
     task handle_w_channel();
         forever begin
-            // 等待写队列非空且当前事务未完成 - 使用轮询避免竞争
-            while (wr_queue.size() == 0 || wr_queue[0].wlast_seen) begin
-                @(posedge vif.clk);
+            int txn_idx;
+            bit got_beat;
+
+            // 步骤1: 等待有可处理的事务
+            wait(wr_queue.size() > 0);
+
+            // 步骤2: 找到当前应该处理的事务索引
+            // 如果queue[0]已完成(wlast_seen=1)但B还没pop，检查queue[1]
+            txn_idx = 0;
+            if (wr_queue[0].wlast_seen && wr_queue.size() > 1) begin
+                txn_idx = 1;
             end
 
-            // 可选的随机backpressure延迟
+            // 如果当前事务已完成，等待B channel pop或新事务到来
+            if (wr_queue[txn_idx].wlast_seen) begin
+                @(posedge vif.clk);
+                continue;
+            end
+
+            // 步骤3: 可选的随机backpressure延迟
             if (enable_random_backpressure) begin
                 repeat ($urandom_range(w_delay_min, w_delay_max)) @(posedge vif.clk);
             end
 
-            // 再次检查事务是否仍然有效（B channel可能已经处理完成）
-            if (wr_queue.size() == 0 || wr_queue[0].wlast_seen) begin
-                continue;
-            end
+            // 步骤4: 再次验证事务仍然有效
+            if (wr_queue.size() == 0) continue;
+            txn_idx = 0;
+            if (wr_queue[0].wlast_seen && wr_queue.size() > 1) txn_idx = 1;
+            if (wr_queue[txn_idx].wlast_seen) continue;
 
-            // Assert wready，等待wvalid，然后在同一cycle采样数据
-            vif.slv_drv_cb.wready <= 1'b1;
+            // 步骤5: 处理W beat - 使用直接信号访问和小延迟
+            // Set wready=1 before posedge so RTL sees the handshake
+            vif.wready = 1'b1;
+
+            // Wait for posedge, then small delay to let NBA complete
             @(posedge vif.clk);
-            while (!vif.slv_drv_cb.wvalid) begin
-                @(posedge vif.clk);
-            end
-            // 此时 wvalid && wready 都为1，handshake完成
+            #0.1;  // Small delay after posedge to let NBA updates take effect
 
-            // 再次检查队列 - 防止竞争条件
+            // 检查wvalid using direct signal access (not clocking block)
+            got_beat = vif.wvalid;
+
+            // 如果wvalid=0，继续等待，保持wready=1
+            while (!got_beat) begin
+                @(posedge vif.clk);
+                #0.1;
+                got_beat = vif.wvalid;
+            end
+
+            // 步骤6: wvalid && wready handshake detected
+            // After #0.1, master's NBA outputs have taken effect.
+            // Capture the W data using direct signal access.
+
+            // 再次验证队列
             if (wr_queue.size() == 0) begin
-                // 这可能是时序问题导致的，降级为INFO
-                `uvm_info("SLV_DRV", "W beat received but wr_queue is empty - skipping (timing artifact)", UVM_MEDIUM)
-                vif.slv_drv_cb.wready <= 1'b0;
+                `uvm_info("SLV_DRV", "W beat received but wr_queue is empty - skipping", UVM_MEDIUM)
+                vif.wready = 1'b0;
                 continue;
             end
+
+            txn_idx = 0;
+            if (wr_queue[0].wlast_seen && wr_queue.size() > 1) txn_idx = 1;
 
             begin
-                // 获取当前事务的索引，用于后续修改
-                int txn_idx = 0;
                 wr_txn_t txn = wr_queue[txn_idx];
                 bit [ADDR_WIDTH-1:0] beat_addr;
                 bit is_last;
 
                 beat_addr = calc_beat_addr(txn.addr, txn.size, txn.burst, txn.beat_cnt);
 
-                // 按字节写入
+                // Use direct signal access to read wdata and wstrb
+                // At #0.1 after posedge, NBA updates have completed.
+
+                // 按字节写入内存
                 for (int i = 0; i < STRB_WIDTH; i++) begin
-                    if (vif.slv_drv_cb.wstrb[i]) begin
-                        memory[beat_addr + i] = vif.slv_drv_cb.wdata[i*8 +: 8];
+                    if (vif.wstrb[i]) begin
+                        memory[beat_addr + i] = vif.wdata[i*8 +: 8];
                     end
                 end
 
-                // 检查WLAST - 使用#0获取NBA更新后的值
-                #0;
-                is_last = vif.wlast;
+                // 使用beat计数判断是否最后一个beat
+                is_last = (txn.beat_cnt == txn.len);
 
                 `uvm_info("SLV_DRV", $sformatf("W beat %0d: ADDR=0x%08h, DATA=0x%016h, ID=0x%0h, WLAST=%b",
-                          txn.beat_cnt, beat_addr, vif.slv_drv_cb.wdata, txn.id, is_last), UVM_MEDIUM)
+                          txn.beat_cnt, beat_addr, vif.wdata, txn.id, is_last), UVM_MEDIUM)
 
-                // 先设置wlast_seen，再增加beat_cnt，避免beat_cnt > len先触发B channel
-                if (is_last) begin
-                    wr_queue[txn_idx].wlast_seen = 1;
-                end
                 wr_queue[txn_idx].beat_cnt++;
 
-                `uvm_info("SLV_DRV", $sformatf("After update: id=0x%0h, beat_cnt=%0d, len=%0d, wlast_seen=%b",
-                          wr_queue[txn_idx].id, wr_queue[txn_idx].beat_cnt, wr_queue[txn_idx].len,
-                          wr_queue[txn_idx].wlast_seen), UVM_HIGH)
+                if (is_last) begin
+                    wr_queue[txn_idx].wlast_seen = 1;
+                    // For last beat, wait for next posedge to ensure FSM sees wlast
+                    @(posedge vif.clk);
+                end
             end
 
-            vif.slv_drv_cb.wready <= 1'b0;
+            // 步骤7: Deassert wready
+            vif.wready = 1'b0;
         end
     endtask
 
@@ -250,22 +286,37 @@ class axi_slave_driver #(
                 repeat ($urandom_range(ar_delay_min, ar_delay_max)) @(posedge vif.clk);
             end
 
-            vif.slv_drv_cb.arready <= 1'b1;
+            // Use direct assignment for immediate RTL visibility
+            vif.arready = 1'b1;
 
-            @(posedge vif.clk);
-            while (!vif.slv_drv_cb.arvalid) @(posedge vif.clk);
+            // Wait for arvalid - use direct signal access to handle arbitration switching.
+            // When both masters request same slave, arbiter may switch grants between cycles.
+            // Clocking block #1step would capture stale data from previous grant winner.
+            //
+            // IMPORTANT: Use negedge sampling to capture stable mux output.
+            // At posedge: arbiter grant updates (registered), then mux updates (combinational)
+            // At negedge: signals have stabilized for half a clock period
+            // This avoids race conditions with combinational grant/mux logic.
+            @(negedge vif.clk);
+            while (!vif.arvalid) begin
+                vif.arready = 1'b1;  // Keep arready asserted
+                @(negedge vif.clk);
+            end
 
-            // 捕获AR信息
-            rid    = vif.slv_drv_cb.arid;
-            raddr  = vif.slv_drv_cb.araddr;
-            rlen   = vif.slv_drv_cb.arlen;
-            rsize  = vif.slv_drv_cb.arsize;
-            rburst = vif.slv_drv_cb.arburst;
+            // Capture AR info at negedge when signals are stable
+            rid    = vif.arid;
+            raddr  = vif.araddr;
+            rlen   = vif.arlen;
+            rsize  = vif.arsize;
+            rburst = vif.arburst;
 
             `uvm_info("SLV_DRV", $sformatf("AR received: ID=0x%0h, ADDR=0x%08h, LEN=%0d",
                       rid, raddr, rlen), UVM_MEDIUM)
 
-            vif.slv_drv_cb.arready <= 1'b0;
+            // Wait for next posedge and then deassert arready
+            // This ensures the handshake is properly registered
+            @(posedge vif.clk);
+            vif.arready = 1'b0;
 
             // 发送R数据
             send_r_data(rid, raddr, rlen, rsize, rburst);
@@ -285,6 +336,7 @@ class axi_slave_driver #(
         for (int beat = 0; beat <= rlen; beat++) begin
             bit [ADDR_WIDTH-1:0] beat_addr;
             bit [DATA_WIDTH-1:0] rdata;
+            int wait_cnt;
 
             beat_addr = calc_beat_addr(raddr, rsize, rburst, beat);
 
@@ -303,19 +355,29 @@ class axi_slave_driver #(
                 repeat ($urandom_range(r_delay_min, r_delay_max)) @(posedge vif.clk);
             end
 
-            vif.slv_drv_cb.rvalid <= 1'b1;
-            vif.slv_drv_cb.rid    <= rid;
-            vif.slv_drv_cb.rdata  <= rdata;
-            vif.slv_drv_cb.rresp  <= 2'b00;  // OKAY
-            vif.slv_drv_cb.rlast  <= (beat == rlen);
+            // Use direct assignment for all R channel signals for immediate RTL visibility
+            vif.rvalid = 1'b1;
+            vif.rid    = rid;
+            vif.rdata  = rdata;
+            vif.rresp  = 2'b00;  // OKAY
+            vif.rlast  = (beat == rlen);
 
             @(posedge vif.clk);
-            while (!vif.slv_drv_cb.rready) @(posedge vif.clk);
+            wait_cnt = 0;
+            while (!vif.slv_drv_cb.rready) begin
+                wait_cnt++;
+                if (wait_cnt > 100) begin
+                    `uvm_info("SLV_DRV", $sformatf("R beat %0d waiting for rready (cnt=%0d), rvalid=%b, rready=%b",
+                              beat, wait_cnt, vif.rvalid, vif.slv_drv_cb.rready), UVM_MEDIUM)
+                    wait_cnt = 0;
+                end
+                @(posedge vif.clk);
+            end
 
             `uvm_info("SLV_DRV", $sformatf("R beat %0d: ID=0x%0h, DATA=0x%016h, LAST=%0b",
-                      beat, rid, rdata, (beat == rlen)), UVM_HIGH)
+                      beat, rid, rdata, (beat == rlen)), UVM_MEDIUM)
 
-            vif.slv_drv_cb.rvalid <= 1'b0;
+            vif.rvalid = 1'b0;
         end
     endtask
 

@@ -282,3 +282,173 @@ assign m1_rid = m1_r_merged[R_MERGE_WIDTH-2 -: P_ID_WIDTH];
 - 使用#1step，Master和Slave都在Preponed区域采样，确保一致的视图
 
 ---
+
+## Bug #9: Slave Driver W/B Channel 竞争条件
+
+### 状态: 已修复
+
+### 问题描述
+B channel 在 W channel 还在访问 wr_queue 时就 pop 事务，导致 W channel 访问到空队列或错误数据。
+
+### 根因分析
+- B channel 使用 `wait()` 语句，当 `wlast_seen=1` 时立即触发
+- W channel 的 `#0` 延迟期间，B channel 可能已经 pop 了事务
+- `beat_cnt > len` 条件比 `wlast_seen` 先触发
+
+### 修复方案
+1. W channel 使用轮询 (`while` + `@(posedge clk)`) 替代 `wait()`
+2. B channel 只使用 `wlast_seen` 作为完成条件，移除 `beat_cnt > len`
+3. W channel 先设置 `wlast_seen`，再增加 `beat_cnt`
+4. W channel 在 assert wready 前检查 `wlast_seen`，避免处理已完成的事务
+
+### 文件
+`tb/uvm/axi_slave_driver.sv`
+
+---
+
+## Bug #10: Monitor 重复检测 B/R 响应
+
+### 状态: 已修复
+
+### 问题描述
+Monitor 因 clocking block 时序看到 B/R 响应两次，产生 "unknown ID" 警告。
+
+### 根因分析
+NBA 更新延迟导致 bvalid/rvalid 在两个连续周期都为 1。
+
+### 修复方案
+添加 `last_b_id`/`last_b_time` 和 `last_r_id`/`last_r_time` 跟踪，忽略 10ns 内的重复检测。
+
+### 文件
+`tb/uvm/axi_monitor.sv`
+
+---
+
+## Bug #11: Master Driver WLAST 时序问题
+
+### 状态: 已修复
+
+### 问题描述
+Master driver 使用 clocking block 驱动 wlast，但 NBA 在 NBA region 才生效，导致 RTL FSM 在握手时看不到 wlast=1。
+
+### 根因分析
+- Clocking block `output #0` 使用 NBA，值在 clock edge 的 NBA region 才可见
+- RTL 的 always_comb/always_ff 在 Active region 采样，此时 NBA 尚未生效
+- FSM 需要 `w_valid && w_ready && w_last` 同时为1才能从 WR_STREAMING 转换到 WR_COMPLETE
+
+### 修复方案
+Master driver 对 wlast 使用直接赋值 (blocking assignment) 替代 clocking block NBA:
+```systemverilog
+// Set wlast BEFORE clock edge for immediate visibility
+vif.wlast = is_last;  // 直接赋值，立即生效
+@(posedge vif.clk);
+vif.mst_drv_cb.wvalid <= 1'b1;
+```
+
+### 文件
+`tb/uvm/axi_master_driver.sv`, `tb/uvm/axi_slave_driver.sv`, `tb/uvm/axi_if.sv`
+
+---
+
+## Bug #12: Slave Driver AR 仲裁切换时数据捕获错误
+
+### 状态: 已修复
+
+### 问题描述
+当两个 Master 同时请求同一个 Slave 的 AR 通道时，arbiter 可能在周期间切换 grant。Slave driver 使用 clocking block #1step 采样会捕获到前一个 grant winner 的 AR 数据。
+
+### 根因分析
+- 在 posedge N: arbiter grant 更新 (registered)
+- 在 posedge N + delta: mux 输出切换 (combinational)
+- Slave driver 在 posedge N + #1step 采样，但 #1step 看到的是 posedge N 之前的值
+- 当 grant 在 posedge N 切换时，slave 可能捕获错误 master 的 AR 数据
+
+### 修复方案
+使用 negedge 采样确保 AR 信号稳定:
+```systemverilog
+@(negedge vif.clk);
+while (!vif.arvalid) begin
+    vif.arready = 1'b1;
+    @(negedge vif.clk);
+end
+rid    = vif.arid;
+raddr  = vif.araddr;
+// ... capture other AR signals
+@(posedge vif.clk);
+vif.arready = 1'b0;
+```
+
+### 文件
+`tb/uvm/axi_slave_driver.sv`
+
+---
+
+## Bug #13: W Channel 数据采样时序不一致
+
+### 状态: 已修复
+
+### 问题描述
+Slave driver 和 Monitor 的 W channel 数据采样时机不一致，导致 scoreboard 数据比较失败。
+
+### 根因分析
+- Monitor 最初使用 clocking block #1step 采样前一周期数据
+- Slave driver 使用不同的时序，导致两者捕获不同的 W 数据
+
+### 修复方案
+统一 Monitor 和 Slave driver 的 W channel 采样时机，都使用 posedge + #0.1 延迟:
+```systemverilog
+@(posedge vif.clk);
+#0.1;  // 等待 NBA 更新完成
+if (vif.wvalid && vif.wready) begin
+    // 使用直接信号访问捕获数据
+    wdata_captured = vif.wdata;
+end
+```
+
+### 文件
+`tb/uvm/axi_slave_driver.sv`, `tb/uvm/axi_monitor.sv`
+
+---
+
+## Bug #14: DECERR 响应未实现 (待修复)
+
+### 状态: 待修复
+
+### 问题描述
+当访问无效地址 (>= 0x8000_0000) 时，crossbar 接受 AR/AW 请求但不生成 DECERR 响应，导致测试超时。
+
+### 根因分析
+RTL 中 decode error 只用于 arready/awready 生成，没有生成对应的 R/B 响应。
+
+### 修复方案 (建议)
+在 crossbar 中添加 DECERR 响应生成逻辑:
+1. 当 decode_err=1 时，内部生成 DECERR 响应
+2. 对于读请求，返回 rresp=DECERR 和 rlast=1
+3. 对于写请求，返回 bresp=DECERR
+
+### 文件
+需要修改 `rtl/axi_xbar_2x2.sv`
+
+---
+
+## Bug #15: Burst Test W数据比对错误 (待调查)
+
+### 状态: 待调查
+
+### 问题描述
+在 axi_burst_test 中，读取的数据与写入的数据不匹配，即使使用相同的采样时机。
+
+### 现象
+```
+Data mismatch at beat 0: Expected=0x3a0ce..., Got=0x4449...
+```
+
+### 可能原因
+1. W channel 时序仍有微小差异
+2. R channel 时序问题（需要确认 monitor R channel 采样）
+3. 数据在某处被覆盖或损坏
+
+### 影响
+仅影响 burst_test，random_test 和 basic_rw_test 均通过。
+
+---

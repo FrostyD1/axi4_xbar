@@ -150,8 +150,10 @@ class axi_master_driver #(
             end
         end
 
-        @(posedge vif.clk);
-        vif.mst_drv_cb.wvalid <= 1'b0;
+        // Deassert wvalid and wlast immediately after last handshake
+        // Use direct assignment to avoid NBA delay - this takes effect immediately
+        // so the next posedge will see wvalid=0
+        vif.wvalid = 1'b0;
         vif.wlast = 1'b0;
     endtask
 

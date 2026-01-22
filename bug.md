@@ -174,22 +174,111 @@ assign w_owner   = (state_q == WR_IDLE) ? aw_winner : owner_q;
 
 ## Bug #6: Burst写后AW阻塞未解除
 
-### 状态: 待分析
+### 状态: 已修复 (通过Bug#5的WR_COMPLETE优化)
 
 ### 问题描述
 16-beat burst写完成后，后续Master的AW请求无法被接收。
 
-### 现象
-- M0 完成 16-beat 写 (ID=0x8)
-- M1 的 AW 请求应该在 M0 完成后被接收
-- 但实际上 M1 的 AW 从未被接收，导致超时
+### 修复方案
+在 write_lock_fsm.sv 的 WR_COMPLETE 状态增加直接转换到 WR_GRANTED 的逻辑：
+```systemverilog
+WR_COMPLETE: begin
+    // 如果有新的AW握手，直接进入WR_GRANTED而不是WR_IDLE
+    if (aw_valid && aw_ready) begin
+        state_d = WR_GRANTED;
+        owner_d = aw_winner;
+    end else begin
+        state_d = WR_IDLE;
+    end
+end
+```
 
-### 可能原因
-1. `aw_block` 信号可能在 WR_COMPLETE 状态时没有正确解除
-2. 仲裁器在 `aw_block` 从 1→0 时可能没有重新检测 pending 的请求
-3. Slave driver 可能有状态问题
+---
 
-### 调试信息
-日志显示有异常的 B 响应 (ID=0x0)，这不是测试发送的事务。
+## Bug #7: B/R通道ID提取错误
+
+### 状态: 已修复
+
+### 问题描述
+B和R通道返回给Master的ID不正确。Slave返回5-bit ID (1-bit前缀 + 4-bit原始ID)，
+但提取逻辑计算错误导致返回错误的4-bit ID给Master。
+
+### 根因分析
+- B_MERGE_WIDTH = P_SID_WIDTH + 2 = 5 + 2 = 7
+- m0_b_merged 结构: `{bid[4:0], bresp[1:0]}` (7 bits)
+- 原代码: `m0_bid = m0_b_merged[B_MERGE_WIDTH-1 -: P_ID_WIDTH]` = bits [6:3]
+- 这取到的是 `{bid[4], bid[3], bid[2], bid[1]}` = `{prefix, ID[3:1]}`
+- 应该取 bits [5:2] = `{bid[3], bid[2], bid[1], bid[0]}` = ID[3:0]
+
+### 修复代码
+```systemverilog
+// B通道 (Master 0 和 Master 1)
+assign m0_bid = m0_b_merged[P_ID_WIDTH+1 : 2];  // bits [5:2] = ID[3:0]
+assign m1_bid = m1_b_merged[P_ID_WIDTH+1 : 2];
+
+// R通道 (Master 0 和 Master 1)
+assign m0_rid = m0_r_merged[R_MERGE_WIDTH-2 -: P_ID_WIDTH];  // 跳过prefix bit
+assign m1_rid = m1_r_merged[R_MERGE_WIDTH-2 -: P_ID_WIDTH];
+```
+
+### 验证结果
+修复后 M0 正确收到 ID=0x8，而非之前错误的 ID=0x4。
+
+---
+
+## Bug #8: Testbench Clocking Block时序问题
+
+### 状态: 已修复
+
+### 问题描述
+在 axi_write_lock_test 中，M1 的第4个W beat (WLAST=1) 未被slave driver正确处理，
+导致B响应超时。FSM正确追踪到所有4个beat，但slave driver只记录了3个beat。
+
+### 根因分析
+时序竞争问题：
+
+1. Slave driver的W处理流程:
+   ```systemverilog
+   vif.slv_drv_cb.wready <= 1'b1;
+   @(posedge vif.clk);  // 等待下一个时钟沿
+   while (!vif.slv_drv_cb.wvalid) @(posedge vif.clk);
+   ```
+
+2. Clocking block配置 `input #1` (1ns before posedge):
+   - Slave在posedge T设置wready=1
+   - Slave等待posedge T+1，在T+1-1ns采样wvalid
+   - 但Master可能已经在posedge T+1完成握手并撤销wvalid
+
+3. 具体场景:
+   - 795000ns: Slave处理beat 2，wready=0
+   - 795000ns: 如果delay=0，wready=1
+   - 805000ns: Crossbar FSM看到wvalid&&wready&&wlast (从wire层面)
+   - 805000ns: Master撤销wvalid (同一posedge)
+   - 815000ns: Slave采样wvalid，但此时已经为0
+
+### 修复方案
+
+1. 修改 axi_if.sv 中slave driver的clocking block:
+   ```systemverilog
+   // 从 input #1 改为 input #1step
+   clocking slv_drv_cb @(posedge clk);
+       default input #1step output #0;  // #1step采样在Preponed区域
+   ```
+
+   `#1step` 在Preponed区域采样，这是timestep的最开始，在任何NBA更新之前。
+   这确保slave看到的是上一个timestep结束时的稳定值。
+
+2. 修改 axi_slave_driver.sv 中的W处理循环为do-while:
+   ```systemverilog
+   vif.slv_drv_cb.wready <= 1'b1;
+   do begin
+       @(posedge vif.clk);
+   end while (!vif.slv_drv_cb.wvalid);
+   ```
+
+### 为什么 #1step 有效
+- `#1step`: 在Preponed区域采样，这是当前timestep最开始，看到的是上一timestep结束的值
+- `#1`: 在1ns before posedge采样，可能会错过同一posedge的快速变化
+- 使用#1step，Master和Slave都在Preponed区域采样，确保一致的视图
 
 ---

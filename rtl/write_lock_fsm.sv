@@ -61,8 +61,14 @@ module write_lock_fsm
             end
 
             WR_COMPLETE: begin
-                // 下一拍回到IDLE (可立即接受新AW)
-                state_d = WR_IDLE;
+                // 检查是否有新的AW握手 (在aw_block解除的这一拍)
+                // 如果有，直接进入WR_GRANTED而不是WR_IDLE
+                if (aw_valid && aw_ready) begin
+                    state_d = WR_GRANTED;
+                    owner_d = aw_winner;
+                end else begin
+                    state_d = WR_IDLE;
+                end
             end
 
             default: state_d = WR_IDLE;

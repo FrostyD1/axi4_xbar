@@ -76,8 +76,10 @@ interface axi_if #(
     // ========================================================================
 
     // Master Driver Clocking Block
+    // input #1step: sample at Preponed region (see stable values)
+    // output #0: drive at clock edge (sync with RTL)
     clocking mst_drv_cb @(posedge clk);
-        default input #1step output #1ns;
+        default input #1step output #0;
         // AW
         output awvalid, awid, awaddr, awlen, awsize, awburst, awlock, awcache, awprot, awqos, awregion;
         input  awready;
@@ -96,8 +98,10 @@ interface axi_if #(
     endclocking
 
     // Slave Driver Clocking Block
+    // input #1step: sample at Preponed region (see stable values)
+    // output #0: drive at clock edge (sync with RTL)
     clocking slv_drv_cb @(posedge clk);
-        default input #1step output #1ns;
+        default input #1step output #0;
         // AW
         input  awvalid, awid, awaddr, awlen, awsize, awburst, awlock, awcache, awprot, awqos, awregion;
         output awready;

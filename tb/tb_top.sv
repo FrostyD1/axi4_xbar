@@ -279,4 +279,44 @@ module tb_top;
         `uvm_fatal("TB", "Test timeout!")
     end
 
+    // ========================================================================
+    // Debug: Monitor M1 AW handshake
+    // ========================================================================
+    always @(posedge clk) begin
+        if (rst_n && m1_if.awvalid && ($time >= 700000 && $time <= 800000)) begin
+            $display("[%0t] DEBUG: M1 awvalid=1, awready=%b, aw_block=%b, grant=%b, s0_awready=%b, state=%0d",
+                     $time, m1_if.awready, u_dut.s0_aw_block, u_dut.s0_aw_grant[1],
+                     s0_if.awready, u_dut.s0_wr_state);
+        end
+        if (rst_n && m1_if.awvalid && m1_if.awready) begin
+            $display("[%0t] DEBUG: M1 AW HANDSHAKE! addr=0x%08h", $time, m1_if.awaddr);
+        end
+    end
+
+    // Debug: Monitor write lock FSM state changes
+    logic [1:0] prev_state;
+    always @(posedge clk) begin
+        if (rst_n) begin
+            if (u_dut.s0_wr_state != prev_state) begin
+                $display("[%0t] DEBUG: S0 WR_STATE: %0d -> %0d, aw_block=%b",
+                         $time, prev_state, u_dut.s0_wr_state, u_dut.s0_aw_block);
+            end
+            prev_state <= u_dut.s0_wr_state;
+        end
+    end
+
+    // Debug: Monitor FSM W channel inputs during streaming state
+    always @(posedge clk) begin
+        if (rst_n && u_dut.s0_wr_state == 2) begin  // WR_STREAMING
+            if (u_dut.s0_w_valid_int || s0_if.wvalid) begin
+                $display("[%0t] DEBUG: WR_STREAMING - s0_w_valid_int=%b, s0_wready=%b, s0_w_last_int=%b | s0_wvalid=%b, s0_wlast=%b | m0_wvalid=%b, m0_wlast=%b | m0_w_to_s0=%b, w_locked=%b, w_owner=%b",
+                         $time,
+                         u_dut.s0_w_valid_int, s0_if.wready, u_dut.s0_w_last_int,
+                         s0_if.wvalid, s0_if.wlast,
+                         m0_if.wvalid, m0_if.wlast,
+                         u_dut.m0_w_to_s0, u_dut.s0_w_locked, u_dut.s0_w_owner);
+            end
+        end
+    end
+
 endmodule

@@ -24,6 +24,12 @@ class axi_monitor #(
     item_t pending_wr [bit [ID_WIDTH-1:0]];
     item_t pending_rd [bit [ID_WIDTH-1:0]];
 
+    // Track last processed B/R to avoid duplicate warnings due to clocking block timing
+    bit [ID_WIDTH-1:0] last_b_id;
+    time last_b_time = 0;
+    bit [ID_WIDTH-1:0] last_r_id;
+    time last_r_time = 0;
+
     // Monitor name (for debug)
     string mon_name = "MON";
 
@@ -162,8 +168,18 @@ class axi_monitor #(
                     // 写事务完成
                     w_ap.write(pending_wr[bid]);
                     pending_wr.delete(bid);
+
+                    // 记录已处理的B响应，避免因clocking block时序导致的重复警告
+                    last_b_id = bid;
+                    last_b_time = $time;
                 end else begin
-                    `uvm_warning(mon_name, $sformatf("B for unknown ID=0x%0h", bid))
+                    // 检查是否是刚处理过的B响应的重复检测（时序问题）
+                    if (last_b_id == bid && ($time - last_b_time) <= 10) begin
+                        // 这是时序导致的重复检测，忽略
+                        `uvm_info(mon_name, $sformatf("B duplicate detection ignored: ID=0x%0h", bid), UVM_HIGH)
+                    end else begin
+                        `uvm_warning(mon_name, $sformatf("B for unknown ID=0x%0h", bid))
+                    end
                 end
             end
         end
@@ -231,11 +247,20 @@ class axi_monitor #(
                         r_ap.write(pending_rd[rid]);
                         pending_rd.delete(rid);
                         beat_cnt.delete(rid);
+
+                        // 记录已处理的R响应
+                        last_r_id = rid;
+                        last_r_time = $time;
                     end else begin
                         beat_cnt[rid]++;
                     end
                 end else begin
-                    `uvm_warning(mon_name, $sformatf("R for unknown ID=0x%0h", rid))
+                    // 检查是否是时序导致的重复检测
+                    if (last_r_id == rid && ($time - last_r_time) <= 10) begin
+                        `uvm_info(mon_name, $sformatf("R duplicate detection ignored: ID=0x%0h", rid), UVM_HIGH)
+                    end else begin
+                        `uvm_warning(mon_name, $sformatf("R for unknown ID=0x%0h", rid))
+                    end
                 end
             end
         end

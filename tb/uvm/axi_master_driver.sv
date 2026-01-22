@@ -118,21 +118,39 @@ class axi_master_driver #(
     // Drive W Channel
     // ========================================================================
     task drive_w_channel(item_t req);
+        bit is_last;
+
         for (int i = 0; i <= req.len; i++) begin
+            is_last = (i == req.len);
+
+            // Set wlast BEFORE clock edge for immediate visibility
+            vif.wlast = is_last;
+
             @(posedge vif.clk);
             vif.mst_drv_cb.wvalid <= 1'b1;
             vif.mst_drv_cb.wdata  <= req.wdata[i];
             vif.mst_drv_cb.wstrb  <= req.wstrb[i];
-            vif.mst_drv_cb.wlast  <= (i == req.len);
 
-            // 等待握手
-            do begin
+            if (is_last) begin
+                `uvm_info("DRV", $sformatf("W beat %0d (LAST): wlast=%b at time %0t",
+                          i, vif.wlast, $time), UVM_MEDIUM)
+            end
+
+            // 等待握手 - 保持信号稳定直到wready=1
+            while (!vif.mst_drv_cb.wready) begin
+                // Keep wlast stable
+                vif.wlast = is_last;
                 @(posedge vif.clk);
-            end while (!vif.mst_drv_cb.wready);
+                // 重新驱动所有W通道信号
+                vif.mst_drv_cb.wvalid <= 1'b1;
+                vif.mst_drv_cb.wdata  <= req.wdata[i];
+                vif.mst_drv_cb.wstrb  <= req.wstrb[i];
+            end
         end
 
+        @(posedge vif.clk);
         vif.mst_drv_cb.wvalid <= 1'b0;
-        vif.mst_drv_cb.wlast  <= 1'b0;
+        vif.wlast = 1'b0;
     endtask
 
     // ========================================================================

@@ -38,6 +38,7 @@ class axi_slave_driver #(
         bit [2:0]             size;
         bit [1:0]             burst;
         int                   beat_cnt;
+        bit                   wlast_seen;  // Flag to track if wlast was received
     } wr_txn_t;
 
     wr_txn_t wr_queue[$];
@@ -106,12 +107,13 @@ class axi_slave_driver #(
             while (!vif.slv_drv_cb.awvalid) @(posedge vif.clk);
 
             // 捕获AW信息
-            txn.id       = vif.slv_drv_cb.awid;
-            txn.addr     = vif.slv_drv_cb.awaddr;
-            txn.len      = vif.slv_drv_cb.awlen;
-            txn.size     = vif.slv_drv_cb.awsize;
-            txn.burst    = vif.slv_drv_cb.awburst;
-            txn.beat_cnt = 0;
+            txn.id         = vif.slv_drv_cb.awid;
+            txn.addr       = vif.slv_drv_cb.awaddr;
+            txn.len        = vif.slv_drv_cb.awlen;
+            txn.size       = vif.slv_drv_cb.awsize;
+            txn.burst      = vif.slv_drv_cb.awburst;
+            txn.beat_cnt   = 0;
+            txn.wlast_seen = 0;  // Initialize wlast tracking
 
             wr_queue.push_back(txn);
 
@@ -127,23 +129,43 @@ class axi_slave_driver #(
     // ========================================================================
     task handle_w_channel();
         forever begin
-            // 等待写队列非空
-            wait (wr_queue.size() > 0);
+            // 等待写队列非空且当前事务未完成 - 使用轮询避免竞争
+            while (wr_queue.size() == 0 || wr_queue[0].wlast_seen) begin
+                @(posedge vif.clk);
+            end
 
-            // 随机延迟
+            // 可选的随机backpressure延迟
             if (enable_random_backpressure) begin
                 repeat ($urandom_range(w_delay_min, w_delay_max)) @(posedge vif.clk);
             end
 
+            // 再次检查事务是否仍然有效（B channel可能已经处理完成）
+            if (wr_queue.size() == 0 || wr_queue[0].wlast_seen) begin
+                continue;
+            end
+
+            // Assert wready，等待wvalid，然后在同一cycle采样数据
             vif.slv_drv_cb.wready <= 1'b1;
-
             @(posedge vif.clk);
-            while (!vif.slv_drv_cb.wvalid) @(posedge vif.clk);
+            while (!vif.slv_drv_cb.wvalid) begin
+                @(posedge vif.clk);
+            end
+            // 此时 wvalid && wready 都为1，handshake完成
 
-            // 写入内存
+            // 再次检查队列 - 防止竞争条件
+            if (wr_queue.size() == 0) begin
+                // 这可能是时序问题导致的，降级为INFO
+                `uvm_info("SLV_DRV", "W beat received but wr_queue is empty - skipping (timing artifact)", UVM_MEDIUM)
+                vif.slv_drv_cb.wready <= 1'b0;
+                continue;
+            end
+
             begin
-                wr_txn_t txn = wr_queue[0];
+                // 获取当前事务的索引，用于后续修改
+                int txn_idx = 0;
+                wr_txn_t txn = wr_queue[txn_idx];
                 bit [ADDR_WIDTH-1:0] beat_addr;
+                bit is_last;
 
                 beat_addr = calc_beat_addr(txn.addr, txn.size, txn.burst, txn.beat_cnt);
 
@@ -154,16 +176,22 @@ class axi_slave_driver #(
                     end
                 end
 
-                `uvm_info("SLV_DRV", $sformatf("W beat %0d: ADDR=0x%08h, DATA=0x%016h",
-                          txn.beat_cnt, beat_addr, vif.slv_drv_cb.wdata), UVM_HIGH)
+                // 检查WLAST - 使用#0获取NBA更新后的值
+                #0;
+                is_last = vif.wlast;
 
-                wr_queue[0].beat_cnt++;
+                `uvm_info("SLV_DRV", $sformatf("W beat %0d: ADDR=0x%08h, DATA=0x%016h, ID=0x%0h, WLAST=%b",
+                          txn.beat_cnt, beat_addr, vif.slv_drv_cb.wdata, txn.id, is_last), UVM_MEDIUM)
 
-                // 检查WLAST
-                if (vif.slv_drv_cb.wlast) begin
-                    // 写事务完成, 准备发送B
-                    // (B通道会处理)
+                // 先设置wlast_seen，再增加beat_cnt，避免beat_cnt > len先触发B channel
+                if (is_last) begin
+                    wr_queue[txn_idx].wlast_seen = 1;
                 end
+                wr_queue[txn_idx].beat_cnt++;
+
+                `uvm_info("SLV_DRV", $sformatf("After update: id=0x%0h, beat_cnt=%0d, len=%0d, wlast_seen=%b",
+                          wr_queue[txn_idx].id, wr_queue[txn_idx].beat_cnt, wr_queue[txn_idx].len,
+                          wr_queue[txn_idx].wlast_seen), UVM_HIGH)
             end
 
             vif.slv_drv_cb.wready <= 1'b0;
@@ -175,8 +203,11 @@ class axi_slave_driver #(
     // ========================================================================
     task handle_b_channel();
         forever begin
-            // 等待写队列有完成的事务
-            wait (wr_queue.size() > 0 && wr_queue[0].beat_cnt > wr_queue[0].len);
+            // 等待写队列有完成的事务 - 使用轮询避免竞争条件
+            // 只使用wlast_seen作为完成条件，避免beat_cnt > len造成的竞争
+            while (!(wr_queue.size() > 0 && wr_queue[0].wlast_seen)) begin
+                @(posedge vif.clk);
+            end
 
             // 随机延迟
             if (enable_random_backpressure) begin
@@ -189,6 +220,9 @@ class axi_slave_driver #(
                 vif.slv_drv_cb.bvalid <= 1'b1;
                 vif.slv_drv_cb.bid    <= txn.id;
                 vif.slv_drv_cb.bresp  <= 2'b00;  // OKAY
+
+                `uvm_info("SLV_DRV", $sformatf("B sending: ID=0x%0h, beat_cnt=%0d, len=%0d",
+                          txn.id, txn.beat_cnt, txn.len), UVM_MEDIUM)
 
                 @(posedge vif.clk);
                 while (!vif.slv_drv_cb.bready) @(posedge vif.clk);

@@ -687,7 +687,10 @@ module axi_xbar_2x2
     );
 
     assign m0_rvalid = m0_r_merged_valid;
-    assign m0_rid    = m0_r_merged[R_MERGE_WIDTH-1 -: P_ID_WIDTH];  // 取低P_ID_WIDTH位
+    // 从 slave ID 中提取原始 master ID (去掉 master 前缀位)
+    // 数据打包: {slave_id[4:0], rdata[63:0], rresp[1:0], rlast}
+    // slave_id[4]是前缀, slave_id[3:0]是原始ID
+    assign m0_rid    = m0_r_merged[R_MERGE_WIDTH-2 -: P_ID_WIDTH];  // 提取 slave_id[3:0]
     assign m0_rdata  = m0_r_merged[P_DATA_WIDTH+2:3];
     assign m0_rresp  = m0_r_merged[2:1];
     assign m0_rlast  = m0_r_merged[0];
@@ -716,7 +719,8 @@ module axi_xbar_2x2
     );
 
     assign m1_rvalid = m1_r_merged_valid;
-    assign m1_rid    = m1_r_merged[R_MERGE_WIDTH-1 -: P_ID_WIDTH];
+    // 从 slave ID 中提取原始 master ID (去掉 master 前缀位)
+    assign m1_rid    = m1_r_merged[R_MERGE_WIDTH-2 -: P_ID_WIDTH];  // 提取 slave_id[3:0]
     assign m1_rdata  = m1_r_merged[P_DATA_WIDTH+2:3];
     assign m1_rresp  = m1_r_merged[2:1];
     assign m1_rlast  = m1_r_merged[0];
@@ -762,7 +766,9 @@ module axi_xbar_2x2
     );
 
     assign m0_bvalid = m0_b_merged_valid;
-    assign m0_bid    = m0_b_merged[B_MERGE_WIDTH-1 -: P_ID_WIDTH];
+    // 从 slave ID 中提取原始 master ID (去掉 master 前缀位)
+    // 数据打包: {slave_id[4:0], bresp[1:0]}, slave_id[4]是前缀, slave_id[3:0]是原始ID
+    assign m0_bid    = m0_b_merged[P_ID_WIDTH+1 : 2];  // 提取 slave_id[3:0]
     assign m0_bresp  = m0_b_merged[1:0];
 
     // M1 B合并
@@ -789,7 +795,8 @@ module axi_xbar_2x2
     );
 
     assign m1_bvalid = m1_b_merged_valid;
-    assign m1_bid    = m1_b_merged[B_MERGE_WIDTH-1 -: P_ID_WIDTH];
+    // 从 slave ID 中提取原始 master ID (去掉 master 前缀位)
+    assign m1_bid    = m1_b_merged[P_ID_WIDTH+1 : 2];  // 提取 slave_id[3:0]
     assign m1_bresp  = m1_b_merged[1:0];
 
     // S0/S1 BREADY

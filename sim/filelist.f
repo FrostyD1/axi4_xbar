@@ -11,6 +11,7 @@
 ../rtl/skid_buffer.sv
 ../rtl/fifo_sync.sv
 ../rtl/resp_merge.sv
+../rtl/decerr_slave.sv
 ../rtl/axi_xbar_2x2.sv
 
 // UVM TB files

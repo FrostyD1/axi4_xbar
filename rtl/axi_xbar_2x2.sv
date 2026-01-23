@@ -246,33 +246,72 @@ module axi_xbar_2x2
     logic s0_b_to_m0, s0_b_to_m1;
     logic s1_b_to_m0, s1_b_to_m1;
 
-    // R合并
+    // R合并 (3个源: S0, S1, DECERR)
     localparam int unsigned R_MERGE_WIDTH = P_DATA_WIDTH + P_SID_WIDTH + 2 + 1; // data + id + resp + last
-    logic [1:0]                   m0_r_src_valid, m0_r_src_ready;
-    logic [R_MERGE_WIDTH-1:0]     m0_r_src_data [2];
+    logic [2:0]                   m0_r_src_valid, m0_r_src_ready;
+    logic [R_MERGE_WIDTH-1:0]     m0_r_src_data [3];
     logic [R_MERGE_WIDTH-1:0]     m0_r_merged;
     logic                         m0_r_merged_valid;
 
-    logic [1:0]                   m1_r_src_valid, m1_r_src_ready;
-    logic [R_MERGE_WIDTH-1:0]     m1_r_src_data [2];
+    logic [2:0]                   m1_r_src_valid, m1_r_src_ready;
+    logic [R_MERGE_WIDTH-1:0]     m1_r_src_data [3];
     logic [R_MERGE_WIDTH-1:0]     m1_r_merged;
     logic                         m1_r_merged_valid;
 
-    // B合并
+    // B合并 (3个源: S0, S1, DECERR)
     localparam int unsigned B_MERGE_WIDTH = P_SID_WIDTH + 2; // id + resp
-    logic [1:0]                   m0_b_src_valid, m0_b_src_ready;
-    logic [B_MERGE_WIDTH-1:0]     m0_b_src_data [2];
+    logic [2:0]                   m0_b_src_valid, m0_b_src_ready;
+    logic [B_MERGE_WIDTH-1:0]     m0_b_src_data [3];
     logic [B_MERGE_WIDTH-1:0]     m0_b_merged;
     logic                         m0_b_merged_valid;
 
-    logic [1:0]                   m1_b_src_valid, m1_b_src_ready;
-    logic [B_MERGE_WIDTH-1:0]     m1_b_src_data [2];
+    logic [2:0]                   m1_b_src_valid, m1_b_src_ready;
+    logic [B_MERGE_WIDTH-1:0]     m1_b_src_data [3];
     logic [B_MERGE_WIDTH-1:0]     m1_b_merged;
     logic                         m1_b_merged_valid;
+
+    // DECERR slave 接口信号
+    // M0 DECERR slave
+    logic                     m0_decerr_ar_valid, m0_decerr_ar_ready;
+    logic [P_ID_WIDTH-1:0]    m0_decerr_ar_id;
+    logic [7:0]               m0_decerr_ar_len;
+    logic                     m0_decerr_r_valid, m0_decerr_r_ready;
+    logic [P_ID_WIDTH-1:0]    m0_decerr_r_id;
+    logic [P_DATA_WIDTH-1:0]  m0_decerr_r_data;
+    logic [1:0]               m0_decerr_r_resp;
+    logic                     m0_decerr_r_last;
+    logic                     m0_decerr_aw_valid, m0_decerr_aw_ready;
+    logic [P_ID_WIDTH-1:0]    m0_decerr_aw_id;
+    logic                     m0_decerr_w_valid, m0_decerr_w_ready;
+    logic                     m0_decerr_w_last;
+    logic                     m0_decerr_b_valid, m0_decerr_b_ready;
+    logic [P_ID_WIDTH-1:0]    m0_decerr_b_id;
+    logic [1:0]               m0_decerr_b_resp;
+
+    // M1 DECERR slave
+    logic                     m1_decerr_ar_valid, m1_decerr_ar_ready;
+    logic [P_ID_WIDTH-1:0]    m1_decerr_ar_id;
+    logic [7:0]               m1_decerr_ar_len;
+    logic                     m1_decerr_r_valid, m1_decerr_r_ready;
+    logic [P_ID_WIDTH-1:0]    m1_decerr_r_id;
+    logic [P_DATA_WIDTH-1:0]  m1_decerr_r_data;
+    logic [1:0]               m1_decerr_r_resp;
+    logic                     m1_decerr_r_last;
+    logic                     m1_decerr_aw_valid, m1_decerr_aw_ready;
+    logic [P_ID_WIDTH-1:0]    m1_decerr_aw_id;
+    logic                     m1_decerr_w_valid, m1_decerr_w_ready;
+    logic                     m1_decerr_w_last;
+    logic                     m1_decerr_b_valid, m1_decerr_b_ready;
+    logic [P_ID_WIDTH-1:0]    m1_decerr_b_id;
+    logic [1:0]               m1_decerr_b_resp;
 
     // M0的目标Slave跟踪 (用于W通道路由)
     logic m0_w_to_s0, m0_w_to_s1;
     logic m1_w_to_s0, m1_w_to_s1;
+
+    // Decode error write tracking (W routing needs to persist after AW handshake)
+    logic m0_decerr_wr_active_q;  // M0 has pending decode error write
+    logic m1_decerr_wr_active_q;  // M1 has pending decode error write
 
     // ========================================================================
     // 地址译码实例
@@ -305,6 +344,114 @@ module axi_xbar_2x2
         .sel_s1     (m1_aw_sel_s1),
         .decode_err (m1_aw_decode_err)
     );
+
+    // ========================================================================
+    // DECERR Slave 实例化
+    // ========================================================================
+
+    // M0 的 decode error 处理
+    assign m0_decerr_ar_valid = m0_arvalid && m0_ar_decode_err;
+    assign m0_decerr_ar_id    = m0_arid;
+    assign m0_decerr_ar_len   = m0_arlen;
+    assign m0_decerr_aw_valid = m0_awvalid && m0_aw_decode_err;
+    assign m0_decerr_aw_id    = m0_awid;
+    assign m0_decerr_w_valid  = m0_wvalid && m0_decerr_wr_active_q;  // 使用跟踪寄存器
+    assign m0_decerr_w_last   = m0_wlast;
+
+    decerr_slave #(
+        .ID_WIDTH   (P_ID_WIDTH),
+        .DATA_WIDTH (P_DATA_WIDTH),
+        .ADDR_WIDTH (P_ADDR_WIDTH)
+    ) u_m0_decerr (
+        .clk        (clk),
+        .rst_n      (rst_n),
+        .ar_valid   (m0_decerr_ar_valid),
+        .ar_ready   (m0_decerr_ar_ready),
+        .ar_id      (m0_decerr_ar_id),
+        .ar_len     (m0_decerr_ar_len),
+        .r_valid    (m0_decerr_r_valid),
+        .r_ready    (m0_decerr_r_ready),
+        .r_id       (m0_decerr_r_id),
+        .r_data     (m0_decerr_r_data),
+        .r_resp     (m0_decerr_r_resp),
+        .r_last     (m0_decerr_r_last),
+        .aw_valid   (m0_decerr_aw_valid),
+        .aw_ready   (m0_decerr_aw_ready),
+        .aw_id      (m0_decerr_aw_id),
+        .w_valid    (m0_decerr_w_valid),
+        .w_ready    (m0_decerr_w_ready),
+        .w_last     (m0_decerr_w_last),
+        .b_valid    (m0_decerr_b_valid),
+        .b_ready    (m0_decerr_b_ready),
+        .b_id       (m0_decerr_b_id),
+        .b_resp     (m0_decerr_b_resp)
+    );
+
+    // M1 的 decode error 处理
+    assign m1_decerr_ar_valid = m1_arvalid && m1_ar_decode_err;
+    assign m1_decerr_ar_id    = m1_arid;
+    assign m1_decerr_ar_len   = m1_arlen;
+    assign m1_decerr_aw_valid = m1_awvalid && m1_aw_decode_err;
+    assign m1_decerr_aw_id    = m1_awid;
+    assign m1_decerr_w_valid  = m1_wvalid && m1_decerr_wr_active_q;  // 使用跟踪寄存器
+    assign m1_decerr_w_last   = m1_wlast;
+
+    decerr_slave #(
+        .ID_WIDTH   (P_ID_WIDTH),
+        .DATA_WIDTH (P_DATA_WIDTH),
+        .ADDR_WIDTH (P_ADDR_WIDTH)
+    ) u_m1_decerr (
+        .clk        (clk),
+        .rst_n      (rst_n),
+        .ar_valid   (m1_decerr_ar_valid),
+        .ar_ready   (m1_decerr_ar_ready),
+        .ar_id      (m1_decerr_ar_id),
+        .ar_len     (m1_decerr_ar_len),
+        .r_valid    (m1_decerr_r_valid),
+        .r_ready    (m1_decerr_r_ready),
+        .r_id       (m1_decerr_r_id),
+        .r_data     (m1_decerr_r_data),
+        .r_resp     (m1_decerr_r_resp),
+        .r_last     (m1_decerr_r_last),
+        .aw_valid   (m1_decerr_aw_valid),
+        .aw_ready   (m1_decerr_aw_ready),
+        .aw_id      (m1_decerr_aw_id),
+        .w_valid    (m1_decerr_w_valid),
+        .w_ready    (m1_decerr_w_ready),
+        .w_last     (m1_decerr_w_last),
+        .b_valid    (m1_decerr_b_valid),
+        .b_ready    (m1_decerr_b_ready),
+        .b_id       (m1_decerr_b_id),
+        .b_resp     (m1_decerr_b_resp)
+    );
+
+    // Decode error write tracking FSM
+    // Set when decode error AW handshake, clear when wlast handshake
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            m0_decerr_wr_active_q <= 1'b0;
+        end else begin
+            if (m0_decerr_aw_valid && m0_decerr_aw_ready) begin
+                // Decode error AW accepted
+                m0_decerr_wr_active_q <= 1'b1;
+            end else if (m0_decerr_wr_active_q && m0_wvalid && m0_decerr_w_ready && m0_wlast) begin
+                // Last W beat for decode error write completed
+                m0_decerr_wr_active_q <= 1'b0;
+            end
+        end
+    end
+
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            m1_decerr_wr_active_q <= 1'b0;
+        end else begin
+            if (m1_decerr_aw_valid && m1_decerr_aw_ready) begin
+                m1_decerr_wr_active_q <= 1'b1;
+            end else if (m1_decerr_wr_active_q && m1_wvalid && m1_decerr_w_ready && m1_wlast) begin
+                m1_decerr_wr_active_q <= 1'b0;
+            end
+        end
+    end
 
     // ========================================================================
     // AR通道仲裁与路由
@@ -421,11 +568,11 @@ module axi_xbar_2x2
     // ARREADY 反馈给 Master
     assign m0_arready = (m0_ar_sel_s0 && s0_ar_grant[0] && s0_arready) ||
                         (m0_ar_sel_s1 && s1_ar_grant[0] && s1_arready) ||
-                        (m0_ar_decode_err && m0_arvalid);
+                        (m0_ar_decode_err && m0_decerr_ar_ready);
 
     assign m1_arready = (m1_ar_sel_s0 && s0_ar_grant[1] && s0_arready) ||
                         (m1_ar_sel_s1 && s1_ar_grant[1] && s1_arready) ||
-                        (m1_ar_decode_err && m1_arvalid);
+                        (m1_ar_decode_err && m1_decerr_ar_ready);
 
     // ========================================================================
     // AW通道仲裁与路由
@@ -578,11 +725,11 @@ module axi_xbar_2x2
     // AWREADY 反馈给 Master
     assign m0_awready = (m0_aw_sel_s0 && s0_aw_grant[0] && s0_awready && !s0_aw_block) ||
                         (m0_aw_sel_s1 && s1_aw_grant[0] && s1_awready && !s1_aw_block) ||
-                        (m0_aw_decode_err && m0_awvalid);
+                        (m0_aw_decode_err && m0_decerr_aw_ready);
 
     assign m1_awready = (m1_aw_sel_s0 && s0_aw_grant[1] && s0_awready && !s0_aw_block) ||
                         (m1_aw_sel_s1 && s1_aw_grant[1] && s1_awready && !s1_aw_block) ||
-                        (m1_aw_decode_err && m1_awvalid);
+                        (m1_aw_decode_err && m1_decerr_aw_ready);
 
     // ========================================================================
     // W通道路由
@@ -646,12 +793,14 @@ module axi_xbar_2x2
         end
     end
 
-    // WREADY 反馈给 Master
+    // WREADY 反馈给 Master (包括decode error情况)
     assign m0_wready = (m0_w_to_s0 && s0_wready) ||
-                       (m0_w_to_s1 && s1_wready);
+                       (m0_w_to_s1 && s1_wready) ||
+                       (m0_decerr_wr_active_q && m0_decerr_w_ready);
 
     assign m1_wready = (m1_w_to_s0 && s0_wready) ||
-                       (m1_w_to_s1 && s1_wready);
+                       (m1_w_to_s1 && s1_wready) ||
+                       (m1_decerr_wr_active_q && m1_decerr_w_ready);
 
     // ========================================================================
     // R通道路由与合并
@@ -663,17 +812,20 @@ module axi_xbar_2x2
     assign s1_r_to_m0 = s1_rvalid && (s1_rid[P_SID_WIDTH-1] == 1'b0);
     assign s1_r_to_m1 = s1_rvalid && (s1_rid[P_SID_WIDTH-1] == 1'b1);
 
-    // M0 R合并
+    // M0 R合并 (S0, S1, DECERR)
     assign m0_r_src_valid[0] = s0_r_to_m0;
     assign m0_r_src_valid[1] = s1_r_to_m0;
+    assign m0_r_src_valid[2] = m0_decerr_r_valid;
     assign m0_r_src_data[0]  = {s0_rid, s0_rdata, s0_rresp, s0_rlast};
     assign m0_r_src_data[1]  = {s1_rid, s1_rdata, s1_rresp, s1_rlast};
+    // DECERR slave 使用 P_ID_WIDTH, 需要扩展到 P_SID_WIDTH
+    assign m0_r_src_data[2]  = {{1'b0, m0_decerr_r_id}, m0_decerr_r_data, m0_decerr_r_resp, m0_decerr_r_last};
 
-    logic m0_r_dummy_idx;
+    logic [1:0] m0_r_dummy_idx;
 
     resp_merge #(
         .DATA_WIDTH  (R_MERGE_WIDTH),
-        .NUM_SOURCES (2)
+        .NUM_SOURCES (3)
     ) u_m0_r_merge (
         .clk         (clk),
         .rst_n       (rst_n),
@@ -686,6 +838,9 @@ module axi_xbar_2x2
         .dst_src_idx (m0_r_dummy_idx)
     );
 
+    // DECERR R ready
+    assign m0_decerr_r_ready = m0_r_src_ready[2];
+
     assign m0_rvalid = m0_r_merged_valid;
     // 从 slave ID 中提取原始 master ID (去掉 master 前缀位)
     // 数据打包: {slave_id[4:0], rdata[63:0], rresp[1:0], rlast}
@@ -695,17 +850,19 @@ module axi_xbar_2x2
     assign m0_rresp  = m0_r_merged[2:1];
     assign m0_rlast  = m0_r_merged[0];
 
-    // M1 R合并
+    // M1 R合并 (S0, S1, DECERR)
     assign m1_r_src_valid[0] = s0_r_to_m1;
     assign m1_r_src_valid[1] = s1_r_to_m1;
+    assign m1_r_src_valid[2] = m1_decerr_r_valid;
     assign m1_r_src_data[0]  = {s0_rid, s0_rdata, s0_rresp, s0_rlast};
     assign m1_r_src_data[1]  = {s1_rid, s1_rdata, s1_rresp, s1_rlast};
+    assign m1_r_src_data[2]  = {{1'b1, m1_decerr_r_id}, m1_decerr_r_data, m1_decerr_r_resp, m1_decerr_r_last};
 
-    logic m1_r_dummy_idx;
+    logic [1:0] m1_r_dummy_idx;
 
     resp_merge #(
         .DATA_WIDTH  (R_MERGE_WIDTH),
-        .NUM_SOURCES (2)
+        .NUM_SOURCES (3)
     ) u_m1_r_merge (
         .clk         (clk),
         .rst_n       (rst_n),
@@ -717,6 +874,9 @@ module axi_xbar_2x2
         .dst_data    (m1_r_merged),
         .dst_src_idx (m1_r_dummy_idx)
     );
+
+    // DECERR R ready
+    assign m1_decerr_r_ready = m1_r_src_ready[2];
 
     assign m1_rvalid = m1_r_merged_valid;
     // 从 slave ID 中提取原始 master ID (去掉 master 前缀位)
@@ -742,17 +902,19 @@ module axi_xbar_2x2
     assign s1_b_to_m0 = s1_bvalid && (s1_bid[P_SID_WIDTH-1] == 1'b0);
     assign s1_b_to_m1 = s1_bvalid && (s1_bid[P_SID_WIDTH-1] == 1'b1);
 
-    // M0 B合并
+    // M0 B合并 (S0, S1, DECERR)
     assign m0_b_src_valid[0] = s0_b_to_m0;
     assign m0_b_src_valid[1] = s1_b_to_m0;
+    assign m0_b_src_valid[2] = m0_decerr_b_valid;
     assign m0_b_src_data[0]  = {s0_bid, s0_bresp};
     assign m0_b_src_data[1]  = {s1_bid, s1_bresp};
+    assign m0_b_src_data[2]  = {{1'b0, m0_decerr_b_id}, m0_decerr_b_resp};
 
-    logic m0_b_dummy_idx;
+    logic [1:0] m0_b_dummy_idx;
 
     resp_merge #(
         .DATA_WIDTH  (B_MERGE_WIDTH),
-        .NUM_SOURCES (2)
+        .NUM_SOURCES (3)
     ) u_m0_b_merge (
         .clk         (clk),
         .rst_n       (rst_n),
@@ -765,23 +927,28 @@ module axi_xbar_2x2
         .dst_src_idx (m0_b_dummy_idx)
     );
 
+    // DECERR B ready
+    assign m0_decerr_b_ready = m0_b_src_ready[2];
+
     assign m0_bvalid = m0_b_merged_valid;
     // 从 slave ID 中提取原始 master ID (去掉 master 前缀位)
     // 数据打包: {slave_id[4:0], bresp[1:0]}, slave_id[4]是前缀, slave_id[3:0]是原始ID
     assign m0_bid    = m0_b_merged[P_ID_WIDTH+1 : 2];  // 提取 slave_id[3:0]
     assign m0_bresp  = m0_b_merged[1:0];
 
-    // M1 B合并
+    // M1 B合并 (S0, S1, DECERR)
     assign m1_b_src_valid[0] = s0_b_to_m1;
     assign m1_b_src_valid[1] = s1_b_to_m1;
+    assign m1_b_src_valid[2] = m1_decerr_b_valid;
     assign m1_b_src_data[0]  = {s0_bid, s0_bresp};
     assign m1_b_src_data[1]  = {s1_bid, s1_bresp};
+    assign m1_b_src_data[2]  = {{1'b1, m1_decerr_b_id}, m1_decerr_b_resp};
 
-    logic m1_b_dummy_idx;
+    logic [1:0] m1_b_dummy_idx;
 
     resp_merge #(
         .DATA_WIDTH  (B_MERGE_WIDTH),
-        .NUM_SOURCES (2)
+        .NUM_SOURCES (3)
     ) u_m1_b_merge (
         .clk         (clk),
         .rst_n       (rst_n),
@@ -793,6 +960,9 @@ module axi_xbar_2x2
         .dst_data    (m1_b_merged),
         .dst_src_idx (m1_b_dummy_idx)
     );
+
+    // DECERR B ready
+    assign m1_decerr_b_ready = m1_b_src_ready[2];
 
     assign m1_bvalid = m1_b_merged_valid;
     // 从 slave ID 中提取原始 master ID (去掉 master 前缀位)

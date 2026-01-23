@@ -410,9 +410,9 @@ end
 
 ---
 
-## Bug #14: DECERR 响应未实现 (待修复)
+## Bug #14: DECERR 响应未实现
 
-### 状态: 待修复
+### 状态: 已修复
 
 ### 问题描述
 当访问无效地址 (>= 0x8000_0000) 时，crossbar 接受 AR/AW 请求但不生成 DECERR 响应，导致测试超时。
@@ -420,14 +420,27 @@ end
 ### 根因分析
 RTL 中 decode error 只用于 arready/awready 生成，没有生成对应的 R/B 响应。
 
-### 修复方案 (建议)
-在 crossbar 中添加 DECERR 响应生成逻辑:
-1. 当 decode_err=1 时，内部生成 DECERR 响应
-2. 对于读请求，返回 rresp=DECERR 和 rlast=1
-3. 对于写请求，返回 bresp=DECERR
+### 修复方案
+添加 `decerr_slave` 模块处理 decode error 响应:
+1. 创建 `rtl/decerr_slave.sv` - 内部 decode error 响应生成器
+2. 为每个 Master 实例化一个 decerr_slave
+3. 将 decerr_slave 的 R/B 响应作为第三个源加入 resp_merge (NUM_SOURCES=3)
+4. 添加 decode error write 跟踪寄存器确保 W 通道正确路由
+
+### 关键设计
+- decerr_slave 使用两个独立的 FSM 处理读和写路径
+- 读路径: RD_IDLE → RD_RESP (生成 len+1 个 DECERR R 响应)
+- 写路径: WR_IDLE → WR_DATA (吸收 W 数据) → WR_RESP (生成 DECERR B 响应)
+- resp_merge 从 2 源扩展到 3 源 (S0, S1, DECERR)
 
 ### 文件
-需要修改 `rtl/axi_xbar_2x2.sv`
+- `rtl/decerr_slave.sv` (新)
+- `rtl/axi_xbar_2x2.sv` (修改)
+- `rtl/resp_merge.sv` (修改)
+- `sim/filelist.f` (修改)
+
+### 验证结果
+axi_decerr_test 通过: 读写到无效地址都正确收到 DECERR 响应
 
 ---
 
@@ -450,5 +463,36 @@ Data mismatch at beat 0: Expected=0x3a0ce..., Got=0x4449...
 
 ### 影响
 仅影响 burst_test，random_test 和 basic_rw_test 均通过。
+
+---
+
+## Bug #16: Cross Route Test Burst 数据不匹配
+
+### 状态: 待调查
+
+### 问题描述
+在 `axi_cross_route_test` 中，当执行跨 Slave 的 burst 读写时，读取的数据与写入的数据不匹配。
+
+### 现象
+```
+UVM_ERROR: [SCB] [M0] Data mismatch at beat 0, ADDR=0x40001000:
+  Expected=0xfe847ed03ec0bea8, Got=0xa38f08f89e4aff0f
+```
+
+### 分析
+这与 Bug #15 (burst_test 数据不匹配) 属于同类问题。数据看起来像是来自不同事务的数据混合或时序偏移。
+
+可能原因:
+1. W channel 数据采样时序在 burst 期间出现问题
+2. R channel 数据在 burst 读取时被错误地合并
+3. Scoreboard 的事务追踪在 burst 场景下有问题
+
+### 影响
+- 不影响 single-beat 事务 (basic_rw_test 通过)
+- 不影响 random_test (使用 single-beat)
+- 仅影响 burst 事务测试
+
+### 优先级
+低 - RTL 功能可能正确，testbench burst 时序需要进一步调查
 
 ---

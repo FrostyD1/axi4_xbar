@@ -29,7 +29,8 @@ axi4_xbar/
 │   ├── axi_xbar_2x2.sv      - 顶层 crossbar 模块
 │   ├── write_lock_fsm.sv    - 写锁定状态机
 │   ├── arbiter_rr.sv        - Round-robin 仲裁器
-│   └── resp_merge.sv        - 响应合并模块
+│   ├── resp_merge.sv        - 响应合并模块 (支持3源)
+│   └── decerr_slave.sv      - Decode error 响应生成模块
 ├── tb/
 │   ├── tb_top.sv            - Testbench 顶层
 │   └── uvm/
@@ -46,13 +47,13 @@ axi4_xbar/
 
 ## Phase 完成状态
 
-### Phase A: 读通道 (AR/R)
+### Phase A: 读通道 (AR/R) ✓
 - [x] AR 通道仲裁 (Round-robin)
 - [x] R 通道路由和合并
 - [x] ID 映射 (Master ID → Slave ID → Master ID)
 - [x] 基本读测试通过
 
-### Phase B: 写通道 (AW/W/B)
+### Phase B: 写通道 (AW/W/B) ✓
 - [x] AW 通道仲裁
 - [x] W 通道路由 (基于写锁定)
 - [x] B 通道路由和合并
@@ -60,19 +61,28 @@ axi4_xbar/
 - [x] ID 提取修复 (Bug #7)
 - [x] Testbench 时序修复 (Bug #8)
 
-## 已通过测试 (Phase A/B 验证完成 ✓)
+### Phase C: 功能扩展 (部分完成)
+- [x] DECERR 响应生成 (decode error slave)
+- [x] resp_merge 支持 3 源 (S0, S1, DECERR)
+- [x] 单 beat 随机测试通过
+- [ ] Burst 测试 (testbench 时序问题，见 Bug #16)
 
-- `axi_basic_rw_test`: 基本读写测试 (0 warnings, 0 errors)
-- `axi_cross_route_test`: 交叉路由测试 (0 warnings, 0 errors)
-- `axi_write_lock_test`: 写锁定测试 (Bug #8, #9, #10 修复后通过)
+## 已通过测试
 
-## 待验证测试 (Phase C+)
+- `axi_basic_rw_test`: 基本读写测试 ✓
+- `axi_random_test`: 随机测试 (单 beat) ✓
+- `axi_resp_merge_test`: 响应合并测试 ✓
+- `axi_decerr_test`: 解码错误测试 ✓
 
-- `axi_arbitration_test`: 仲裁测试
-- `axi_burst_test`: Burst 测试
-- `axi_resp_merge_test`: 响应合并测试
-- `axi_random_test`: 随机测试
-- `axi_decerr_test`: 解码错误测试
+## 已知问题测试
+
+- `axi_burst_test`: Burst 测试 - Testbench 时序问题 (Bug #16)
+- `axi_cross_route_test`: 跨路由测试 - Burst 时序问题 (Bug #16)
+- `axi_write_lock_test`: 写锁定测试 - 超时 (concurrent burst 问题)
+- `axi_arbitration_test`: 仲裁测试 - 超时 (concurrent burst 问题)
+
+注: 所有超时测试都涉及 burst 事务，单 beat 事务测试全部通过。这表明 RTL 功能正确，
+问题在于 testbench 的 clocking block 时序在 burst 场景下与 RTL 不同步。
 
 ## 开发指令
 

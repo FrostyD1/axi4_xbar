@@ -47,6 +47,9 @@ class axi_master_driver #(
 
         forever begin
             seq_item_port.get_next_item(req);
+            `uvm_info("DRV", $sformatf("Got item: %s, ADDR=0x%08h, ID=0x%0h, LEN=%0d",
+                      req.txn_type == req.AXI_WRITE ? "WRITE" : "READ",
+                      req.addr, req.id, req.len), UVM_MEDIUM)
             drive_transaction(req);
             seq_item_port.item_done();
         end
@@ -95,6 +98,10 @@ class axi_master_driver #(
     // Drive AW Channel
     // ========================================================================
     task drive_aw_channel(item_t req);
+        int wait_cnt = 0;
+
+        `uvm_info("DRV", $sformatf("AW start: ID=0x%0h, ADDR=0x%08h @ %0t", req.id, req.addr, $time), UVM_MEDIUM)
+
         @(posedge vif.clk);
         vif.mst_drv_cb.awvalid  <= 1'b1;
         vif.mst_drv_cb.awid     <= req.id;
@@ -109,10 +116,34 @@ class axi_master_driver #(
         vif.mst_drv_cb.awregion <= req.region;
 
         // 等待握手
+        // Bug #17 fix (revised): 使用clocking block的#1step采样awready
+        // #1step在Preponed region采样，采样的是posedge之前的稳定值
+        // 这避免了在NBA region后采样导致看到更新后的aw_block
+        //
+        // 时序分析：
+        // Cycle N posedge: driver使用NBA驱动awvalid=1
+        // Cycle N+1 posedge #1step: 采样awready
+        //   - awvalid已经是1（Cycle N NBA后）
+        //   - arbiter已经计算出grant（组合逻辑）
+        //   - FSM还在WR_IDLE，aw_block=0
+        //   - awready=1
+        // Cycle N+1 posedge NBA: FSM更新state_q=WR_GRANTED, aw_block变1
         do begin
             @(posedge vif.clk);
-        end while (!vif.mst_drv_cb.awready);
+            wait_cnt++;
+            // Debug: print every cycle for first few cycles
+            if (wait_cnt <= 5) begin
+                `uvm_info("DRV", $sformatf("AW wait cycle %0d: ID=0x%0h, awready=%b @ %0t",
+                          wait_cnt, req.id, vif.mst_drv_cb.awready, $time), UVM_MEDIUM)
+            end
+            if (wait_cnt % 100 == 0) begin
+                `uvm_info("DRV", $sformatf("AW waiting for ready: ID=0x%0h, cnt=%0d, awready=%b @ %0t",
+                          req.id, wait_cnt, vif.mst_drv_cb.awready, $time), UVM_MEDIUM)
+            end
+        // 使用 === 1'b1 明确检查，避免X值被误判为true
+        end while (vif.mst_drv_cb.awready !== 1'b1);
 
+        `uvm_info("DRV", $sformatf("AW done: ID=0x%0h @ %0t", req.id, $time), UVM_MEDIUM)
         vif.mst_drv_cb.awvalid <= 1'b0;
     endtask
 
@@ -212,10 +243,10 @@ class axi_master_driver #(
         vif.mst_drv_cb.arqos    <= req.qos;
         vif.mst_drv_cb.arregion <= req.region;
 
-        // 等待握手
+        // 等待握手 - 使用 === 1'b1 明确检查，避免X值被误判
         do begin
             @(posedge vif.clk);
-        end while (!vif.mst_drv_cb.arready);
+        end while (vif.mst_drv_cb.arready !== 1'b1);
 
         vif.mst_drv_cb.arvalid <= 1'b0;
     endtask

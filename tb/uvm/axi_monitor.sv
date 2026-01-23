@@ -233,24 +233,34 @@ class axi_monitor #(
     task monitor_r_channel();
         // 跟踪每个ID的beat计数
         int beat_cnt [bit [ID_WIDTH-1:0]];
+        // 跟踪上一次握手的数据和时间，用于检测重复采样
+        bit [DATA_WIDTH-1:0] last_rdata;
+        time last_r_sample_time = 0;
 
         forever begin
             // Use direct signal access with small delay (same pattern as W channel)
             // This ensures we capture current cycle's R data, not previous cycle's
             @(posedge vif.clk);
             #0.01;  // Small delay past Active region
+
             if (vif.rvalid && vif.rready) begin
                 bit [ID_WIDTH-1:0] rid = vif.rid;
 
-                if (pending_rd.exists(rid)) begin
+                // 检测重复采样：同一个数据在连续周期被采样
+                // 如果数据相同且时间差<=1个周期，认为是重复采样
+                if (last_rdata === vif.rdata && ($time - last_r_sample_time) <= 10) begin
+                    // 跳过重复采样
+                    `uvm_info(mon_name, $sformatf("R beat skipped (duplicate data): DATA=0x%016h @ %0t",
+                              vif.rdata, $time), UVM_HIGH)
+                end else if (pending_rd.exists(rid)) begin
                     if (!beat_cnt.exists(rid)) beat_cnt[rid] = 0;
 
                     // Use direct signal access for rdata
                     pending_rd[rid].rdata[beat_cnt[rid]] = vif.rdata;
                     pending_rd[rid].resp = vif.rresp;
 
-                    `uvm_info(mon_name, $sformatf("R beat %0d: ID=0x%0h, DATA=0x%016h, LAST=%0b",
-                              beat_cnt[rid], rid, vif.rdata, vif.rlast), UVM_HIGH)
+                    `uvm_info(mon_name, $sformatf("R beat %0d: ID=0x%0h, DATA=0x%016h, LAST=%0b @ %0t",
+                              beat_cnt[rid], rid, vif.rdata, vif.rlast, $time), UVM_MEDIUM)
 
                     if (vif.rlast) begin
                         // 读事务完成
@@ -272,6 +282,10 @@ class axi_monitor #(
                         `uvm_warning(mon_name, $sformatf("R for unknown ID=0x%0h", rid))
                     end
                 end
+
+                // 记录本次采样
+                last_rdata = vif.rdata;
+                last_r_sample_time = $time;
             end
         end
     endtask

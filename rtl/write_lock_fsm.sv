@@ -22,6 +22,7 @@ module write_lock_fsm
     output logic            w_locked,         // 当前是否锁定
     output logic            w_owner,          // 锁定归属: 0=M0, 1=M1
     output logic            aw_block,         // 阻塞新AW请求
+    output logic            aw_handshake,     // 当前cycle有AW握手发生 (Bug #17 fix)
     output wr_lock_state_e  state_out         // 状态输出 (调试用)
 );
 
@@ -86,6 +87,11 @@ module write_lock_fsm
     assign w_owner   = (state_q == WR_IDLE) ? aw_winner : owner_q;
 
     assign aw_block  = (state_q == WR_GRANTED) || (state_q == WR_STREAMING);
+
+    // aw_handshake: 当前cycle有AW握手发生 (用于阻止其他Master在同一cycle获得awready)
+    // Bug #17 fix: 这是一个组合输出，在握手发生的同一cycle生效
+    assign aw_handshake = (state_q == WR_IDLE) && aw_valid && aw_ready;
+
     assign state_out = state_q;
 
     // 寄存器

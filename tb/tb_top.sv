@@ -283,10 +283,29 @@ module tb_top;
     // Debug: Monitor M1 AW handshake
     // ========================================================================
     always @(posedge clk) begin
-        if (rst_n && m1_if.awvalid && ($time >= 700000 && $time <= 800000)) begin
-            $display("[%0t] DEBUG: M1 awvalid=1, awready=%b, aw_block=%b, grant=%b, s0_awready=%b, state=%0d",
+        // Track M0 AW signals for basic_rw_test debugging
+        if (rst_n && m0_if.awvalid && $time >= 250 && $time <= 350) begin
+            $display("[%0t] DEBUG: M0_AW awvalid=1, awready=%b, s0_awready=%b, aw_block=%b, hs_block_m0=%b, grant[0]=%b",
+                     $time, m0_if.awready, s0_if.awready, u_dut.s0_aw_block,
+                     u_dut.s0_aw_handshake_block_m0, u_dut.s0_aw_grant[0]);
+        end
+        // Track M1 AW signals whenever awvalid is high or in relevant time range
+        if (rst_n && m1_if.awvalid) begin
+            $display("[%0t] DEBUG: M1_AW awvalid=1, awready=%b, aw_block=%b, s0_grant[1]=%b, s0_awready=%b, state=%0d, sel_s0=%b, decode_err=%b, hs_q=%b",
                      $time, m1_if.awready, u_dut.s0_aw_block, u_dut.s0_aw_grant[1],
-                     s0_if.awready, u_dut.s0_wr_state);
+                     s0_if.awready, u_dut.s0_wr_state, u_dut.m1_aw_sel_s0, u_dut.m1_aw_decode_err,
+                     u_dut.s0_aw_handshake_q);
+        end
+        // Track M1 state change
+        if (rst_n && !m1_if.awvalid && $past(m1_if.awvalid)) begin
+            $display("[%0t] DEBUG: M1_AW DROPPED! awvalid went 1->0, awready=%b", $time, m1_if.awready);
+        end
+        // Print after M0 completes to check M1 state (time in ns, display in ps)
+        // M0 completes around 665ns, so check from 665 to 750ns
+        if (rst_n && $time >= 665 && $time <= 750) begin
+            $display("[%0t] DEBUG: POST_M0 m1_awvalid=%b, m1_awready=%b, aw_block=%b, state=%0d, hs_q=%b, s0_grant=%b, s0_awready=%b",
+                     $time, m1_if.awvalid, m1_if.awready, u_dut.s0_aw_block, u_dut.s0_wr_state,
+                     u_dut.s0_aw_handshake_q, u_dut.s0_aw_grant, s0_if.awready);
         end
         if (rst_n && m1_if.awvalid && m1_if.awready) begin
             $display("[%0t] DEBUG: M1 AW HANDSHAKE! addr=0x%08h", $time, m1_if.awaddr);

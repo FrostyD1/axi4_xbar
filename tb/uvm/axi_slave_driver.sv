@@ -125,7 +125,19 @@ class axi_slave_driver #(
             `uvm_info("SLV_DRV", $sformatf("AW received: ID=0x%0h, ADDR=0x%08h, LEN=%0d",
                       txn.id, txn.addr, txn.len), UVM_MEDIUM)
 
-            vif.awready = 1'b0;  // Direct assignment for consistency
+            // 等待一个时钟周期再撤销awready
+            // 这给master driver足够的时间采样awready=1（使用#1延迟采样）
+            @(posedge vif.clk);
+            vif.awready = 1'b0;  // 在下一个posedge后撤销
+
+            // Bug fix: 等待awvalid变成0，避免重复处理同一个AW请求
+            // Master在收到awready=1后会撤销awvalid (NBA)
+            // 使用直接信号访问并添加延迟确保看到更新后的值
+            #1;
+            while (vif.awvalid) begin
+                @(posedge vif.clk);
+                #1;
+            end
         end
     endtask
 
@@ -368,13 +380,15 @@ class axi_slave_driver #(
             vif.rresp  = 2'b00;  // OKAY
             vif.rlast  = (beat == rlen);
 
+            // Wait for handshake: rvalid && rready
+            // Use clocking block to sample rready at posedge
             @(posedge vif.clk);
             wait_cnt = 0;
             while (!vif.slv_drv_cb.rready) begin
                 wait_cnt++;
                 if (wait_cnt > 100) begin
-                    `uvm_info("SLV_DRV", $sformatf("R beat %0d waiting for rready (cnt=%0d), rvalid=%b, rready=%b",
-                              beat, wait_cnt, vif.rvalid, vif.slv_drv_cb.rready), UVM_MEDIUM)
+                    `uvm_info("SLV_DRV", $sformatf("R beat %0d waiting for rready (cnt=%0d)",
+                              beat, wait_cnt), UVM_MEDIUM)
                     wait_cnt = 0;
                 end
                 @(posedge vif.clk);

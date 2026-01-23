@@ -233,9 +233,9 @@ module axi_xbar_2x2
     logic       s1_aw_grant_valid;
 
     // 写锁定状态
-    logic            s0_w_locked, s0_w_owner, s0_aw_block;
+    logic            s0_w_locked, s0_w_owner, s0_aw_block, s0_aw_handshake;
     wr_lock_state_e  s0_wr_state;
-    logic            s1_w_locked, s1_w_owner, s1_aw_block;
+    logic            s1_w_locked, s1_w_owner, s1_aw_block, s1_aw_handshake;
     wr_lock_state_e  s1_wr_state;
 
     // R通道路由
@@ -620,6 +620,7 @@ module axi_xbar_2x2
         .w_locked       (s0_w_locked),
         .w_owner        (s0_w_owner),
         .aw_block       (s0_aw_block),
+        .aw_handshake   (s0_aw_handshake),
         .state_out      (s0_wr_state)
     );
 
@@ -637,8 +638,24 @@ module axi_xbar_2x2
         .w_locked       (s1_w_locked),
         .w_owner        (s1_w_owner),
         .aw_block       (s1_aw_block),
+        .aw_handshake   (s1_aw_handshake),
         .state_out      (s1_wr_state)
     );
+
+    // Bug #17 fix: 握手延迟寄存器
+    // 在AW握手发生后的下一个cycle，阻止其他Master获得awready
+    // 这确保在FSM状态更新生效之前，不会有新的错误握手
+    logic s0_aw_handshake_q, s1_aw_handshake_q;
+
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            s0_aw_handshake_q <= 1'b0;
+            s1_aw_handshake_q <= 1'b0;
+        end else begin
+            s0_aw_handshake_q <= s0_aw_handshake;
+            s1_aw_handshake_q <= s1_aw_handshake;
+        end
+    end
 
     // S0 AW输出 MUX
     always_comb begin
@@ -723,12 +740,29 @@ module axi_xbar_2x2
     end
 
     // AWREADY 反馈给 Master
-    assign m0_awready = (m0_aw_sel_s0 && s0_aw_grant[0] && s0_awready && !s0_aw_block) ||
-                        (m0_aw_sel_s1 && s1_aw_grant[0] && s1_awready && !s1_aw_block) ||
+    // Bug #17 fix (revised): 只在握手发生的同一cycle阻止另一个Master获得awready
+    // 不使用 s0_aw_handshake_q 阻塞，因为：
+    // 1. FSM的aw_block在下一周期会自动阻塞新的AW请求
+    // 2. s0_aw_handshake_q在NBA region就更新，会错误地阻塞当前正在握手的master
+    // 注意：正在握手的Master自己需要能获得awready，所以用grant[0]/grant[1]区分
+    logic s0_aw_handshake_block_m0, s0_aw_handshake_block_m1;
+    logic s1_aw_handshake_block_m0, s1_aw_handshake_block_m1;
+
+    // M0的awready不应该被M0自己的握手阻塞（通过检查grant[1]来判断是否是M1握手）
+    // 只使用组合逻辑，不使用寄存器延迟（FSM aw_block会处理下一周期的阻塞）
+    assign s0_aw_handshake_block_m0 = (s0_aw_handshake && s0_aw_grant[1]);
+    assign s1_aw_handshake_block_m0 = (s1_aw_handshake && s1_aw_grant[1]);
+
+    // M1的awready不应该被M1自己的握手阻塞（通过检查grant[0]来判断是否是M0握手）
+    assign s0_aw_handshake_block_m1 = (s0_aw_handshake && s0_aw_grant[0]);
+    assign s1_aw_handshake_block_m1 = (s1_aw_handshake && s1_aw_grant[0]);
+
+    assign m0_awready = (m0_aw_sel_s0 && s0_aw_grant[0] && s0_awready && !s0_aw_block && !s0_aw_handshake_block_m0) ||
+                        (m0_aw_sel_s1 && s1_aw_grant[0] && s1_awready && !s1_aw_block && !s1_aw_handshake_block_m0) ||
                         (m0_aw_decode_err && m0_decerr_aw_ready);
 
-    assign m1_awready = (m1_aw_sel_s0 && s0_aw_grant[1] && s0_awready && !s0_aw_block) ||
-                        (m1_aw_sel_s1 && s1_aw_grant[1] && s1_awready && !s1_aw_block) ||
+    assign m1_awready = (m1_aw_sel_s0 && s0_aw_grant[1] && s0_awready && !s0_aw_block && !s0_aw_handshake_block_m1) ||
+                        (m1_aw_sel_s1 && s1_aw_grant[1] && s1_awready && !s1_aw_block && !s1_aw_handshake_block_m1) ||
                         (m1_aw_decode_err && m1_decerr_aw_ready);
 
     // ========================================================================

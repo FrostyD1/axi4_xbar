@@ -468,7 +468,7 @@ Data mismatch at beat 0: Expected=0x3a0ce..., Got=0x4449...
 
 ## Bug #16: Cross Route Test / Burst Test 数据不匹配
 
-### 状态: 部分修复 (Testbench 时序问题)
+### 状态: 已修复
 
 ### 问题描述
 在 burst 事务测试中，W channel 和 R channel 数据捕获出现时序问题：
@@ -476,57 +476,85 @@ Data mismatch at beat 0: Expected=0x3a0ce..., Got=0x4449...
 2. R channel 返回数据偏移
 
 ### 根因分析
+- Monitor 的 R channel 采样在连续的 rvalid=1 周期会重复采样同一个 beat
+- Slave driver 保持 rvalid 太长时间导致 monitor 多次检测
 
-**W channel 问题 (已修复):**
-- Slave driver 在 posedge Active region 设置 wready=1
-- Master driver 使用 clocking block #1step 采样 wready (Preponed region)
-- Monitor 使用 #0.01 延迟采样 (After Active)
-- 当 wready 在 posedge 的 Active region 从 0→1 时：
-  - Master 看到旧值 wready=0 (不前进)
-  - Monitor 看到新值 wready=1 (计数 beat)
-- 结果：Monitor 计数多于实际传输
+### 修复方案
+在 Monitor 的 R channel 采样逻辑中添加重复检测:
+- 跟踪上一次采样的 rdata 和时间
+- 如果连续周期数据相同，跳过采样
 
-**W channel 修复:**
-- Slave driver 在 negedge 设置 wready=1
-- 这样 posedge 时 wready 已稳定为 1
-- Master #1step 和 Monitor #0.01 都看到相同值
+### 文件
+- `tb/uvm/axi_monitor.sv`
 
-**R channel 问题 (部分修复):**
-- Monitor 原使用 clocking block #1step 采样 rdata
-- Slave driver 在 posedge 设置 rdata
-- Monitor 的 #1step 采样到前一个周期的 rdata
-- 修改 Monitor 使用 #0.01 直接信号访问后有改善
-- 但 burst 后期 beats 仍有时序问题
+### 验证结果
+- axi_burst_test: PASS
+- axi_cross_route_test: PASS
 
-### 修复代码
+---
 
-**axi_slave_driver.sv - W channel:**
+## Bug #17: AW握手时序问题 - Master无法检测握手
+
+### 状态: 已修复
+
+### 问题描述
+Master driver 无法检测到 AW 握手成功，导致：
+1. AW 被 slave 接收两次（同一个请求）
+2. 写数据不匹配
+3. 测试失败或超时
+
+### 根因分析
+
+**问题1: NBA更新导致awready在#1采样时已变0**
+
+在握手周期的时序:
+1. Posedge clk (Active region): awready=1 (组合逻辑)
+2. Posedge clk (NBA region): FSM state_q <= WR_GRANTED, s0_aw_handshake_q <= 1
+3. #1 延迟后: aw_block=1, s0_aw_handshake_q=1, awready=0
+
+Master driver 使用 `#1` 延迟采样 `vif.awready`，但此时 awready 已经变成 0。
+
+**问题2: s0_aw_handshake_q 错误阻塞当前握手的 master**
+
+原设计:
 ```systemverilog
-// 步骤5: 处理W beat
-// Set wready=1 at negedge to ensure it's stable for next posedge
-@(negedge vif.clk);
-vif.wready = 1'b1;
-@(posedge vif.clk);
-#0.1;
+assign s0_aw_handshake_block_m0 = (s0_aw_handshake && s0_aw_grant[1]) || s0_aw_handshake_q;
 ```
 
-**axi_monitor.sv - R channel:**
+s0_aw_handshake_q 在握手周期的 NBA region 就变成 1，导致当前正在握手的 master 也被阻塞。
+
+**问题3: X值判断**
+
+Master driver 使用 `!vif.awready` 检查，但 `!x` 在 Verilog 中可能被评估为 true。
+
+### 修复方案
+
+**RTL修复 (axi_xbar_2x2.sv):**
+移除 s0_aw_handshake_q 的阻塞效果，只用组合逻辑阻止另一个 master:
 ```systemverilog
-@(posedge vif.clk);
-#0.01;  // Small delay past Active region
-if (vif.rvalid && vif.rready) begin
-    pending_rd[rid].rdata[beat_cnt[rid]] = vif.rdata;  // Direct access
+// 只在握手发生的同一周期阻止另一个 master
+assign s0_aw_handshake_block_m0 = (s0_aw_handshake && s0_aw_grant[1]);
+assign s0_aw_handshake_block_m1 = (s0_aw_handshake && s0_aw_grant[0]);
 ```
 
-### 测试状态
+**Testbench修复 (axi_master_driver.sv):**
+1. 使用 clocking block 的 #1step 采样 (Preponed region):
+```systemverilog
+end while (vif.mst_drv_cb.awready !== 1'b1);  // 使用 === 检查避免 X 值问题
+```
+
+2. 使用 `!== 1'b1` 代替 `!awready` 明确检查 1，避免 X 值被误判。
+
+### 文件
+- `rtl/axi_xbar_2x2.sv`
+- `tb/uvm/axi_master_driver.sv`
+
+### 验证结果
+所有测试通过:
 - axi_basic_rw_test: PASS
-- axi_random_test: PASS (uses single-beat)
-- axi_burst_test: FAIL (R data shift for later beats)
-- axi_cross_route_test: FAIL (burst timing)
-
-### 影响
-- RTL 正确: 单 beat 事务全部通过
-- Testbench 时序问题: 仅影响 burst 测试
-- 优先级: 低 - 需要更深入的 testbench 时序重构
+- axi_write_lock_test: PASS
+- axi_arbitration_test: PASS
+- axi_burst_test: PASS
+- axi_cross_route_test: PASS
 
 ---

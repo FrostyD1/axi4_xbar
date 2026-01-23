@@ -235,20 +235,24 @@ class axi_monitor #(
         int beat_cnt [bit [ID_WIDTH-1:0]];
 
         forever begin
+            // Use direct signal access with small delay (same pattern as W channel)
+            // This ensures we capture current cycle's R data, not previous cycle's
             @(posedge vif.clk);
-            if (vif.mon_cb.rvalid && vif.mon_cb.rready) begin
-                bit [ID_WIDTH-1:0] rid = vif.mon_cb.rid;
+            #0.01;  // Small delay past Active region
+            if (vif.rvalid && vif.rready) begin
+                bit [ID_WIDTH-1:0] rid = vif.rid;
 
                 if (pending_rd.exists(rid)) begin
                     if (!beat_cnt.exists(rid)) beat_cnt[rid] = 0;
 
-                    pending_rd[rid].rdata[beat_cnt[rid]] = vif.mon_cb.rdata;
-                    pending_rd[rid].resp = vif.mon_cb.rresp;
+                    // Use direct signal access for rdata
+                    pending_rd[rid].rdata[beat_cnt[rid]] = vif.rdata;
+                    pending_rd[rid].resp = vif.rresp;
 
                     `uvm_info(mon_name, $sformatf("R beat %0d: ID=0x%0h, DATA=0x%016h, LAST=%0b",
-                              beat_cnt[rid], rid, vif.mon_cb.rdata, vif.mon_cb.rlast), UVM_HIGH)
+                              beat_cnt[rid], rid, vif.rdata, vif.rlast), UVM_HIGH)
 
-                    if (vif.mon_cb.rlast) begin
+                    if (vif.rlast) begin
                         // 读事务完成
                         r_ap.write(pending_rd[rid]);
                         pending_rd.delete(rid);

@@ -466,33 +466,67 @@ Data mismatch at beat 0: Expected=0x3a0ce..., Got=0x4449...
 
 ---
 
-## Bug #16: Cross Route Test Burst 数据不匹配
+## Bug #16: Cross Route Test / Burst Test 数据不匹配
 
-### 状态: 待调查
+### 状态: 部分修复 (Testbench 时序问题)
 
 ### 问题描述
-在 `axi_cross_route_test` 中，当执行跨 Slave 的 burst 读写时，读取的数据与写入的数据不匹配。
+在 burst 事务测试中，W channel 和 R channel 数据捕获出现时序问题：
+1. Monitor 计数的 W beats 多于实际发送
+2. R channel 返回数据偏移
 
-### 现象
+### 根因分析
+
+**W channel 问题 (已修复):**
+- Slave driver 在 posedge Active region 设置 wready=1
+- Master driver 使用 clocking block #1step 采样 wready (Preponed region)
+- Monitor 使用 #0.01 延迟采样 (After Active)
+- 当 wready 在 posedge 的 Active region 从 0→1 时：
+  - Master 看到旧值 wready=0 (不前进)
+  - Monitor 看到新值 wready=1 (计数 beat)
+- 结果：Monitor 计数多于实际传输
+
+**W channel 修复:**
+- Slave driver 在 negedge 设置 wready=1
+- 这样 posedge 时 wready 已稳定为 1
+- Master #1step 和 Monitor #0.01 都看到相同值
+
+**R channel 问题 (部分修复):**
+- Monitor 原使用 clocking block #1step 采样 rdata
+- Slave driver 在 posedge 设置 rdata
+- Monitor 的 #1step 采样到前一个周期的 rdata
+- 修改 Monitor 使用 #0.01 直接信号访问后有改善
+- 但 burst 后期 beats 仍有时序问题
+
+### 修复代码
+
+**axi_slave_driver.sv - W channel:**
+```systemverilog
+// 步骤5: 处理W beat
+// Set wready=1 at negedge to ensure it's stable for next posedge
+@(negedge vif.clk);
+vif.wready = 1'b1;
+@(posedge vif.clk);
+#0.1;
 ```
-UVM_ERROR: [SCB] [M0] Data mismatch at beat 0, ADDR=0x40001000:
-  Expected=0xfe847ed03ec0bea8, Got=0xa38f08f89e4aff0f
+
+**axi_monitor.sv - R channel:**
+```systemverilog
+@(posedge vif.clk);
+#0.01;  // Small delay past Active region
+if (vif.rvalid && vif.rready) begin
+    pending_rd[rid].rdata[beat_cnt[rid]] = vif.rdata;  // Direct access
 ```
 
-### 分析
-这与 Bug #15 (burst_test 数据不匹配) 属于同类问题。数据看起来像是来自不同事务的数据混合或时序偏移。
-
-可能原因:
-1. W channel 数据采样时序在 burst 期间出现问题
-2. R channel 数据在 burst 读取时被错误地合并
-3. Scoreboard 的事务追踪在 burst 场景下有问题
+### 测试状态
+- axi_basic_rw_test: PASS
+- axi_random_test: PASS (uses single-beat)
+- axi_burst_test: FAIL (R data shift for later beats)
+- axi_cross_route_test: FAIL (burst timing)
 
 ### 影响
-- 不影响 single-beat 事务 (basic_rw_test 通过)
-- 不影响 random_test (使用 single-beat)
-- 仅影响 burst 事务测试
-
-### 优先级
-低 - RTL 功能可能正确，testbench burst 时序需要进一步调查
+- RTL 正确: 单 beat 事务全部通过
+- Testbench 时序问题: 仅影响 burst 测试
+- 优先级: 低 - 需要更深入的 testbench 时序重构
 
 ---

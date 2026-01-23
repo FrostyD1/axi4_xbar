@@ -155,8 +155,12 @@ class axi_slave_driver #(
             end
 
             // 步骤3: 可选的随机backpressure延迟
+            // IMPORTANT: Set wready=1 at negedge (mid-cycle) so it's stable
+            // for the next posedge. This ensures master's #1step and monitor's
+            // #0.01 both see the same wready value.
             if (enable_random_backpressure) begin
-                repeat ($urandom_range(w_delay_min, w_delay_max)) @(posedge vif.clk);
+                int delay = $urandom_range(w_delay_min, w_delay_max);
+                repeat (delay) @(posedge vif.clk);
             end
 
             // 步骤4: 再次验证事务仍然有效
@@ -165,8 +169,10 @@ class axi_slave_driver #(
             if (wr_queue[0].wlast_seen && wr_queue.size() > 1) txn_idx = 1;
             if (wr_queue[txn_idx].wlast_seen) continue;
 
-            // 步骤5: 处理W beat - 使用直接信号访问和小延迟
-            // Set wready=1 before posedge so RTL sees the handshake
+            // 步骤5: 处理W beat
+            // Set wready=1 at negedge to ensure it's stable for next posedge
+            // This way master's #1step sampling sees the same value as monitor
+            @(negedge vif.clk);
             vif.wready = 1'b1;
 
             // Wait for posedge, then small delay to let NBA complete
